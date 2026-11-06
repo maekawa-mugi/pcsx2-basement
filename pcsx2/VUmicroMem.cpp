@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "Common.h"
+#include "IopBios.h"
 #include <cstring>
 #include "VUmicro.h"
 #include "MTVU.h"
@@ -106,6 +107,7 @@ bool SaveStateBase::forkExtFreeze()
 			// An upstream state, or one from before the trailer existed.
 			if (!s_loaded_legacy_accflag)
 				VU0.accflag = VU1.accflag = 0;
+			R3000A::ioman::programHostDevice = false;
 			return true;
 		}
 	}
@@ -114,6 +116,19 @@ bool SaveStateBase::forkExtFreeze()
 		return false;
 	Freeze(VU0.accflag);
 	Freeze(VU1.accflag);
+
+	// Added later, under its own tag: states which end after the block above are still valid.
+	// Keeps a program's own IOP "host" device across a state taken during an IOP reboot.
+	static constexpr const char* host_tag = "PCSX2-Basement-Ext2";
+	if (IsLoading() && !PeekStateTag(m_memory, static_cast<size_t>(m_idx), host_tag))
+	{
+		R3000A::ioman::programHostDevice = false;
+		return IsOkay();
+	}
+
+	if (!FreezeTag(host_tag))
+		return false;
+	Freeze(R3000A::ioman::programHostDevice);
 	return IsOkay();
 }
 
