@@ -216,7 +216,9 @@ namespace AVX512Profile
 			"vu_mul_exact_vector_call", "vu_madd_stackless_done", "vu_madd_compact_done", "vu_madd_register_done",
 			"vu_madd_exact_vector_call", "vu_madd_packed_call", "vu_madd_lane_call",
 			"vu_mul_fail_input", "vu_mul_fail_result", "vu_mul_fail_corrected", "vu_mul_fail_table", "vu_madd_fail_acc_overflow", "vu_madd_fail_input", "vu_madd_fail_product", "vu_madd_fail_corrected", "vu_madd_fail_acc_input", "vu_madd_fail_result",
-			"vu0_program_runs", "vu1_program_runs"};
+			"vu0_program_runs", "vu1_program_runs", "ee_code_check_runs", "ee_code_check_words",
+			"ee_code_check_vector_words", "ee_code_check_arena_full", "spu_adpcm_cache_hits",
+			"spu_adpcm_decodes_filter0", "spu_adpcm_decodes_other"};
 		if (std::FILE* fp = OpenOutput("softfloat.csv"))
 		{
 			std::fprintf(fp, "counter,count\n");

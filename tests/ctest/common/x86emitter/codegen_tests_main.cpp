@@ -873,6 +873,12 @@ TEST(CodegenTests, AVX256Test)
 
 	CODEGEN_TEST(xMOVMSKPS(eax, ymm1), "c5 fc 50 c1");
 	CODEGEN_TEST(xMOVMSKPD(eax, ymm1), "c5 fd 50 c1");
+
+	// EE block-entry content check (iR5900 recEmitCodeContentCheck).
+	CODEGEN_TEST(xMOVUPS(ymm1, ptr[rdi + 32]), "c5 fc 10 4f 20");
+	CODEGEN_TEST(xPXOR(ymm0, ymm0, ptr[rdi]), "c5 fd ef 07");
+	CODEGEN_TEST(xPXOR(ymm1, ymm1, ptr[r8 + 32]), "c4 c1 75 ef 48 20");
+	CODEGEN_TEST(xPTEST(ymm0, ymm0), "c4 e2 7d 17 c0");
 }
 
 TEST(CodegenTests, Extended8BitTest)

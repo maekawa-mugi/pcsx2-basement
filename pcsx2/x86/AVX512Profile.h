@@ -43,6 +43,13 @@ namespace AVX512Profile
 		VuMaddFailResult,
 		VuProgramRuns0, // microVU dispatcher entries (program starts and resumes)
 		VuProgramRuns1,
+		EeCodeCheckRuns, // block entries that ran a guest-code content check (manual protect / Full TLB RAM)
+		EeCodeCheckWords, // guest words compared by those checks
+		EeCodeCheckVectorWords, // subset of EeCodeCheckWords compared 32 bytes at a time (AVX2)
+		EeCodeCheckArenaFull, // compile time: AVX2 check fell back to scalar because the constant arena was full
+		SpuAdpcmCacheHits, // ADPCM blocks served from the decoded cache
+		SpuAdpcmDecodesFilter0, // ADPCM blocks decoded with filter id 0 (no prediction)
+		SpuAdpcmDecodesOther, // ADPCM blocks decoded with filter ids 1-15
 		SoftCounterCount
 	};
 

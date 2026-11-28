@@ -20,6 +20,8 @@
 #include "x86/iR5900.h"
 #include "x86/iR5900Analysis.h"
 
+#include "cpuinfo.h"
+
 #include "common/AlignedMalloc.h"
 #include "common/FastJmp.h"
 #include "common/HeapArray.h"
@@ -742,6 +744,13 @@ namespace
 
 static u8* s_ee_rec_dispatchers_end = nullptr;
 
+// Expected guest words for the AVX2 block-entry content check. A static array so the JIT can
+// address it RIP-relative like other emulator globals; generated code that points into it is
+// discarded by recResetRaw(), which also rewinds the arena.
+static constexpr u32 CODE_CHECK_ARENA_WORDS = 1u << 20; // 4 MiB
+alignas(32) static u32 s_code_check_expected[CODE_CHECK_ARENA_WORDS];
+static u32 s_code_check_expected_used = 0;
+
 static void recResetRaw()
 {
 	if (!EmuConfig.Cpu.EnableExperimentalEETLB)
@@ -767,6 +776,7 @@ static void recResetRaw()
 	s_full_tlb_context_guards.clear();
 	s_full_tlb_fetch_guards.clear();
 	s_full_tlb_current_context_guard = nullptr;
+	s_code_check_expected_used = 0;
 
 	if (EmuConfig.Cpu.EnableExperimentalEETLB)
 	{
@@ -2437,6 +2447,57 @@ static void recFinishFullTLBBlockGuard()
 	s_full_tlb_current_context_guard = nullptr;
 }
 
+// Emits a check that `count` guest words at `host` still equal `expected`, jumping to
+// DispatchBlockDiscard on any difference (arg1/arg2 must already hold the discard arguments).
+// With AVX2, each 8-word run is XORed against the arena copy and ORed into ymm0, then a single
+// VPTEST/JNZ replaces 8 CMP/JNE pairs; the remainder (and SSE-only hosts) keep the scalar form.
+// ymm0/ymm1 are free at block entry. Needs proper testing in games (manual and Full TLB pages).
+static void recEmitCodeContentCheck(const u8* host, const u32* expected, u32 count)
+{
+	static const bool s_use_avx2 = cpuinfo_initialize() && cpuinfo_has_x86_avx2();
+
+	u32 vector_words = 0;
+	if (count >= 8 && s_use_avx2 && x86Emitter::use_avx)
+	{
+		const u32 words = count & ~7u;
+		if (s_code_check_expected_used + words <= CODE_CHECK_ARENA_WORDS)
+		{
+			u32* const consts = &s_code_check_expected[s_code_check_expected_used];
+			s_code_check_expected_used += words;
+			std::memcpy(consts, expected, words * sizeof(u32));
+			for (u32 c = 0; c < words / 8; c++)
+			{
+				const xRegisterSSE& acc = (c == 0) ? ymm0 : ymm1;
+				xMOVUPS(acc, ptr[host + c * 32]);
+				xPXOR(acc, acc, ptr[consts + c * 8]);
+				if (c != 0)
+					xPOR(ymm0, ymm0, ymm1);
+			}
+			xPTEST(ymm0, ymm0);
+			xVZEROUPPER(); // leaves EFLAGS alone
+			xJNE(DispatchBlockDiscard);
+			vector_words = words;
+		}
+		else if (AVX512Profile::Enabled())
+		{
+			(*AVX512Profile::SoftCounterPtr(AVX512Profile::EeCodeCheckArenaFull))++;
+		}
+	}
+
+	for (u32 i = vector_words; i < count; i++)
+	{
+		xCMP(ptr32[host + i * 4], expected[i]);
+		xJNE(DispatchBlockDiscard);
+	}
+
+	if (AVX512Profile::Enabled())
+	{
+		xADD(ptr64[AVX512Profile::SoftCounterPtr(AVX512Profile::EeCodeCheckWords)], count);
+		if (vector_words)
+			xADD(ptr64[AVX512Profile::SoftCounterPtr(AVX512Profile::EeCodeCheckVectorWords)], vector_words);
+	}
+}
+
 static void memory_protect_recompiled_code(u32 startpc, u32 size)
 {
 	if (EmuConfig.Cpu.EnableExperimentalEETLB)
@@ -2587,19 +2648,27 @@ static void memory_protect_recompiled_code(u32 startpc, u32 size)
 
 		xMOV(arg1regd, startpc);
 		xMOV(arg2regd, size);
-		for (u32 i = 0; i < size; i++)
+		// Each virtual page maps to its own host range, so compare one contiguous run per page.
+		bool checked_any = false;
+		for (u32 i = 0; i < size;)
 		{
 			const u32 address = startpc + i * sizeof(u32);
 			const u32 page_index = (address & ~vtlb_private::VTLB_PAGE_MASK) == first_virtual_page ? 0 : 1;
 			const ProtectedFetchPage& page = protected_pages[page_index];
-			if (!page.writable_code_page)
-				continue;
-
 			const u32 page_offset = address & vtlb_private::VTLB_PAGE_MASK;
-			const u32 instruction = EEMemory::Fetch32(page.fetch, address);
-			xCMP(ptr32[page.writable_code_page + page_offset], instruction);
-			xJNE(DispatchBlockDiscard);
+			const u32 run = std::min(size - i, (vtlb_private::VTLB_PAGE_SIZE - page_offset) / static_cast<u32>(sizeof(u32)));
+			if (page.writable_code_page)
+			{
+				std::array<u32, vtlb_private::VTLB_PAGE_SIZE / sizeof(u32)> expected;
+				for (u32 j = 0; j < run; j++)
+					expected[j] = EEMemory::Fetch32(page.fetch, address + j * sizeof(u32));
+				recEmitCodeContentCheck(page.writable_code_page + page_offset, expected.data(), run);
+				checked_any = true;
+			}
+			i += run;
 		}
+		if (checked_any && AVX512Profile::Enabled())
+			xADD(ptr64[AVX512Profile::SoftCounterPtr(AVX512Profile::EeCodeCheckRuns)], 1);
 		return;
 	}
 
@@ -2629,17 +2698,10 @@ static void memory_protect_recompiled_code(u32 startpc, u32 size)
 			xMOV(arg2regd, inpage_sz / 4);
 			//xMOV( eax, startpc );		// uncomment this to access startpc (as eax) in dyna_block_discard
 
-			u32 lpc = inpage_ptr;
-			u32 stg = inpage_sz;
-
-			while (stg > 0)
-			{
-				xCMP(ptr32[PSM(lpc)], *(u32*)PSM(lpc));
-				xJNE(DispatchBlockDiscard);
-
-				stg -= 4;
-				lpc += 4;
-			}
+			// The block is within one page, so the host words are contiguous.
+			recEmitCodeContentCheck(static_cast<const u8*>(PSM(inpage_ptr)), static_cast<const u32*>(PSM(inpage_ptr)), inpage_sz / 4);
+			if (AVX512Profile::Enabled())
+				xADD(ptr64[AVX512Profile::SoftCounterPtr(AVX512Profile::EeCodeCheckRuns)], 1);
 
 			// Tweakpoint!  3 is a 'magic' number representing the number of times a counted block
 			// is re-protected before the recompiler gives up and sets it up as an uncounted (permanent)

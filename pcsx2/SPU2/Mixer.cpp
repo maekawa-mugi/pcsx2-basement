@@ -8,6 +8,11 @@
 #include "SPU2/interpolate_table.h"
 
 #include "common/Assertions.h"
+#include "common/VectorIntrin.h"
+
+#ifdef _M_X86
+#include "x86/AVX512Profile.h"
+#endif
 #ifdef _M_X86
 #include <smmintrin.h>
 #endif
@@ -51,6 +56,45 @@ static void __forceinline XA_decode_block(s16* buffer, const s16* block, s32& pr
 		SPU2::ConLog("* SPU2: Unknown ADPCM coefficients table id %d\n", id);
 	const s32 pred1 = tbl_XA_Factor[id][0];
 	const s32 pred2 = tbl_XA_Factor[id][1];
+
+#ifdef _M_X86
+	static const bool s_profile = AVX512Profile::Enabled();
+	if (s_profile)
+		(*AVX512Profile::SoftCounterPtr((pred1 | pred2) ? AVX512Profile::SpuAdpcmDecodesOther : AVX512Profile::SpuAdpcmDecodesFilter0))++;
+#endif
+
+#if _M_SSE >= 0x501
+	if ((pred1 | pred2) == 0)
+	{
+		// No prediction (filter 0, and the unknown ids 5-15 whose table entries are zero): every
+		// sample is just its nibble shifted, so all 28 are independent. The 16-byte block is the
+		// header word plus 14 data bytes; sample 2k is the low nibble of byte k, 2k+1 the high one.
+		// Each word gets its data byte in the high half, x16 (even) or x1 (odd) moves the wanted
+		// nibble to bits 12-15, then the arithmetic shift by (shift - 16) matches
+		// ((nibble << 28) >> shift). No clamp needed: the result already fits in s16.
+		// Matches the scalar loop for every shift and nibble; needs proper testing in games.
+		const __m256i raw = _mm256_broadcastsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i*>(block)));
+		const __m256i idx_lo = _mm256_setr_epi8(
+			-1, 2, -1, 2, -1, 3, -1, 3, -1, 4, -1, 4, -1, 5, -1, 5,
+			-1, 6, -1, 6, -1, 7, -1, 7, -1, 8, -1, 8, -1, 9, -1, 9);
+		const __m256i idx_hi = _mm256_setr_epi8(
+			-1, 10, -1, 10, -1, 11, -1, 11, -1, 12, -1, 12, -1, 13, -1, 13,
+			-1, 14, -1, 14, -1, 15, -1, 15, -1, -1, -1, -1, -1, -1, -1, -1);
+		const __m256i nibble_mul = _mm256_set1_epi32(0x00010010); // words {16, 1}
+		const __m256i nibble_mask = _mm256_set1_epi16(static_cast<s16>(0xF000));
+		const __m128i count = _mm_cvtsi32_si128(header & 0xF);
+		__m256i lo = _mm256_and_si256(_mm256_mullo_epi16(_mm256_shuffle_epi8(raw, idx_lo), nibble_mul), nibble_mask);
+		__m256i hi = _mm256_and_si256(_mm256_mullo_epi16(_mm256_shuffle_epi8(raw, idx_hi), nibble_mul), nibble_mask);
+		lo = _mm256_sra_epi16(lo, count);
+		hi = _mm256_sra_epi16(hi, count);
+		_mm256_storeu_si256(reinterpret_cast<__m256i*>(buffer), lo);
+		_mm_storeu_si128(reinterpret_cast<__m128i*>(buffer + 16), _mm256_castsi256_si128(hi));
+		_mm_storel_epi64(reinterpret_cast<__m128i*>(buffer + 24), _mm256_extracti128_si256(hi, 1));
+		prev2 = buffer[26];
+		prev1 = buffer[27];
+		return;
+	}
+#endif
 
 	const s8* blockbytes = (s8*)&block[1];
 	const s8* blockend = &blockbytes[13];
@@ -115,6 +159,12 @@ static __forceinline void GetNextDataBuffered(V_Core& thiscore, uint voiceidx)
 			vc.Prev2 = vc.SBuffer[26];
 
 			//ConLog( "* SPU2: Cache Hit! NextA=0x%x, cacheIdx=0x%x\n", vc.NextA, cacheIdx );
+
+#ifdef _M_X86
+			static const bool s_profile = AVX512Profile::Enabled();
+			if (s_profile)
+				(*AVX512Profile::SoftCounterPtr(AVX512Profile::SpuAdpcmCacheHits))++;
+#endif
 
 			if (IsDevBuild)
 				g_counter_cache_hits++;
