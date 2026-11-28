@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+#include "COP0.h"
 #include "Config.h"
 #include "EEMemory.h"
 #include "EEMmu.h"
@@ -336,6 +337,59 @@ TEST(EERecompilerMemory, JitTranslationSlotsDroppedWithTheirTLBEntry)
 	EEMmu::InvalidateTranslations();
 	EXPECT_EQ(slot(EEMmu::AccessType::Load, 0x10002020).virtual_page, 0xffffffffU);
 	EXPECT_EQ(slot(EEMmu::AccessType::Load, 0x10000020).virtual_page, 0xffffffffU);
+}
+
+// Full TLB block entries trust g_recompilerJitContextKeys instead of re-reading Status,
+// Config and EntryHi, so every writer of those registers must refresh the keys.
+TEST(EERecompilerMemory, ContextKeysFollowStatusConfigAndEntryHiWriters)
+{
+	LiveEEStateGuard guard;
+	const bool previous_full_tlb = EmuConfig.Cpu.EnableExperimentalEETLB;
+	EmuConfig.Cpu.EnableExperimentalEETLB = true;
+	auto expect_current = [](const char* what) {
+		EXPECT_EQ(EEMemory::g_recompilerJitContextKeys[0], EEMemory::GetRecompilerJitTranslationContextKey(false)) << what;
+		EXPECT_EQ(EEMemory::g_recompilerJitContextKeys[1], EEMemory::GetRecompilerJitTranslationContextKey(true)) << what;
+	};
+	auto poison = [] { EEMemory::g_recompilerJitContextKeys[0] = EEMemory::g_recompilerJitContextKeys[1] = 0xdeadbeef; };
+	auto cop0 = [](u32 rt, u32 rd) { cpuRegs.code = (0x10U << 26) | (4U << 21) | (rt << 16) | (rd << 11); };
+
+	poison();
+	WriteCP0Status(0x00000010); // user mode
+	expect_current("WriteCP0Status");
+
+	poison();
+	WriteCP0Config(0x00010003);
+	expect_current("WriteCP0Config");
+
+	poison();
+	cpuRegs.GPR.r[8].UL[0] = 0x00000042; // ASID 0x42
+	cop0(8, 10);
+	R5900::Interpreter::OpcodeImpl::COP0::MTC0();
+	EXPECT_EQ(cpuRegs.CP0.n.EntryHi & 0xff, 0x42U);
+	expect_current("MTC0 EntryHi");
+
+	poison();
+	cpuRegs.GPR.r[8].UL[0] = 0x00000002; // EXL through MTC0 Status
+	cop0(8, 12);
+	R5900::Interpreter::OpcodeImpl::COP0::MTC0();
+	expect_current("MTC0 Status");
+
+	poison();
+	tlb[3] = MakeEntry(0x10000000, 0x01000000, 0x01001000, 0, 0x77);
+	EEMmu::InvalidateTLBEntry(3);
+	cpuRegs.CP0.n.Index = 3;
+	R5900::Interpreter::OpcodeImpl::COP0::TLBR();
+	EXPECT_EQ(cpuRegs.CP0.n.EntryHi & 0xff, 0x77U);
+	expect_current("TLBR");
+
+	// Exceptions and ERET finish in cpuUpdateOperationMode().
+	poison();
+	cpuRegs.CP0.n.Status.val = 0x00000004; // ERL
+	cpuRegs.CP0.n.EntryHi = 0x00000013;
+	cpuUpdateOperationMode();
+	expect_current("cpuUpdateOperationMode");
+
+	EmuConfig.Cpu.EnableExperimentalEETLB = previous_full_tlb;
 }
 
 TEST(EERecompilerMemory, JitStoreResolverStopsAtModifiedFault)

@@ -777,6 +777,7 @@ static void recResetRaw()
 	s_full_tlb_fetch_guards.clear();
 	s_full_tlb_current_context_guard = nullptr;
 	s_code_check_expected_used = 0;
+	EEMemory::UpdateRecompilerJitContextKeys();
 
 	if (EmuConfig.Cpu.EnableExperimentalEETLB)
 	{
@@ -2370,6 +2371,24 @@ static u32 recFullTLBRevalidateFetchGuard(FullTLBFetchGuard* guard);
 // through the TLB; those are translated again, so processes sharing a physical text page
 // (fork, the same binary, global kernel module mappings) share the block. Data accesses
 // compare the translation cache with the keys published here.
+// PCSX2_FULLTLB_STATS only: catch a Status/Config/EntryHi writer that forgot to refresh
+// EEMemory::g_recompilerJitContextKeys (block entries trust them). Reports once, then repairs.
+static void recFullTLBCheckContextKeys(u32 startpc)
+{
+	const u32 key0 = EEMemory::GetRecompilerJitTranslationContextKey(false);
+	const u32 key1 = EEMemory::GetRecompilerJitTranslationContextKey(true);
+	if (key0 == EEMemory::g_recompilerJitContextKeys[0] && key1 == EEMemory::g_recompilerJitContextKeys[1])
+		return;
+	static bool s_reported = false;
+	if (!s_reported)
+	{
+		s_reported = true;
+		Console.Error("[FullTLBStats] stale JIT context keys at block %08x: have %08x/%08x, want %08x/%08x",
+			startpc, EEMemory::g_recompilerJitContextKeys[0], EEMemory::g_recompilerJitContextKeys[1], key0, key1);
+	}
+	EEMemory::UpdateRecompilerJitContextKeys();
+}
+
 static u32 recFullTLBContextGuard(FullTLBContextGuard* guard)
 {
 	u32 reason;
@@ -2566,29 +2585,18 @@ static void memory_protect_recompiled_code(u32 startpc, u32 size)
 		// Avoid a runtime TLB lookup at every block entry. Each translated fetch page watches
 		// only the TLB entry which supplied it, so unrelated TLBWI/TLBWR operations leave this
 		// block alive. The context key still catches privilege, ASID, and direct-segment changes.
+		// EEMemory::g_recompilerJitContextKeys is kept current by every Status/Config/EntryHi
+		// writer (cpuUpdateOperationMode, WriteCP0Status/Config, MTC0 EntryHi, TLBR, reset,
+		// savestate load, debugger). Key [1] holds the translation status key, Config.K0/DCE
+		// and the ASID, so one compare replaces reading and masking all three registers, and
+		// the keys no longer need publishing here. Needs proper testing.
+		if (FullTLBStats::g_enabled)
+			xFastCall(reinterpret_cast<const void*>(recFullTLBCheckContextKeys), startpc);
 		xLoadFarAddr(arg2reg, context_guard);
-		xMOV(eax, ptr32[&cpuRegs.CP0.n.Status.val]);
-		xAND(eax, 0x1e);
-		xCMP(eax, ptr32[arg2reg + static_cast<sptr>(offsetof(FullTLBContextGuard, raw_status))]);
-		xForwardJNE8 mapping_changed_status;
-		xMOV(eax, ptr32[&cpuRegs.CP0.n.Config]);
-		xAND(eax, 0x10007);
-		xCMP(eax, ptr32[arg2reg + static_cast<sptr>(offsetof(FullTLBContextGuard, config_key))]);
-		xForwardJNE8 mapping_changed_config;
-		xMOV(eax, ptr32[&cpuRegs.CP0.n.EntryHi]);
-		xAND(eax, 0xff);
-		xCMP(eax, ptr32[arg2reg + static_cast<sptr>(offsetof(FullTLBContextGuard, asid))]);
-		xForwardJNE8 mapping_changed_asid;
-		// Same context as the last validation: publish its translation keys for data accesses.
-		xMOV(eax, ptr32[arg2reg + static_cast<sptr>(offsetof(FullTLBContextGuard, translation_keys))]);
-		xMOV(ptr32[&EEMemory::g_recompilerJitContextKeys[0]], eax);
-		xMOV(eax, ptr32[arg2reg + static_cast<sptr>(offsetof(FullTLBContextGuard, translation_keys) + 4)]);
-		xMOV(ptr32[&EEMemory::g_recompilerJitContextKeys[1]], eax);
-		xForwardJump32 mapping_context_matches;
+		xMOV(eax, ptr32[&EEMemory::g_recompilerJitContextKeys[1]]);
+		xCMP(eax, ptr32[arg2reg + static_cast<sptr>(offsetof(FullTLBContextGuard, translation_keys) + 4)]);
+		xForwardJE32 mapping_context_matches;
 
-		mapping_changed_status.SetTarget();
-		mapping_changed_config.SetTarget();
-		mapping_changed_asid.SetTarget();
 		xMOV(arg1reg, arg2reg);
 		xFastCall(reinterpret_cast<const void*>(recFullTLBContextGuard));
 		xCMP(eax, 1);

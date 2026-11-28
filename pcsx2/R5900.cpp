@@ -81,6 +81,7 @@ void cpuReset()
 		EEMmu::InvalidateTranslations();
 		EEMmu::EnableFastTLBLookup(true);
 	}
+	EEMemory::UpdateRecompilerJitContextKeys();
 
 	cpuRegs.nextEventCycle = cpuRegs.cycle + 4;
 	EEsCycle = 0;

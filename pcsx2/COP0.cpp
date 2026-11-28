@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "Common.h"
+#include "EEMemory.h"
 #include "EEMmu.h"
 #include "COP0.h"
 
@@ -10,6 +11,9 @@
 // Given this function is called so much, it's commented out for now. (rama)
 __ri void cpuUpdateOperationMode()
 {
+	// Exceptions and ERET end here after changing Status/EntryHi. Full TLB block entries
+	// compare against these keys instead of re-reading the registers (needs proper testing).
+	EEMemory::UpdateRecompilerJitContextKeys();
 
 	//u32 value = cpuRegs.CP0.n.Status.val;
 
@@ -25,6 +29,7 @@ void WriteCP0Status(u32 value)
 {
 	COP0_UpdatePCCR();
 	cpuRegs.CP0.n.Status.val = value;
+	EEMemory::UpdateRecompilerJitContextKeys();
 	cpuSetNextEventDelta(4);
 }
 
@@ -33,6 +38,7 @@ void WriteCP0Config(u32 value)
 	// Protect the read-only ICacheSize (IC) and DataCacheSize (DC) bits
 	cpuRegs.CP0.n.Config = value & ~0xFC0;
 	cpuRegs.CP0.n.Config |= 0x440;
+	EEMemory::UpdateRecompilerJitContextKeys();
 }
 
 //////////////////////////////////////////////////////////////////////////////////////////
@@ -431,6 +437,7 @@ namespace R5900
 						cpuRegs.CP0.n.EntryLo0 |= (tlb[i].EntryLo0.UL & 1) & (tlb[i].EntryLo1.UL & 1);
 						cpuRegs.CP0.n.EntryLo1 |= (tlb[i].EntryLo0.UL & 1) & (tlb[i].EntryLo1.UL & 1);
 					}
+					EEMemory::UpdateRecompilerJitContextKeys(); // TLBR rewrites EntryHi (ASID)
 				}
 
 				void TLBWI()
@@ -627,6 +634,8 @@ cpuRegs.PERF.n.pccr, cpuRegs.PERF.n.pcr0, cpuRegs.PERF.n.pcr1, _Imm_ & 0x3F);*/
 
 						default:
 							cpuRegs.CP0.r[_Rd_] = cpuRegs.GPR.r[_Rt_].UL[0];
+							if (_Rd_ == 10) // EntryHi (ASID)
+								EEMemory::UpdateRecompilerJitContextKeys();
 							break;
 					}
 				}

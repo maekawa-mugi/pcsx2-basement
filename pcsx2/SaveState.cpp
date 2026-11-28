@@ -9,6 +9,7 @@
 #include "Config.h"
 #include "Counters.h"
 #include "EEMmu.h"
+#include "EEMemory.h"
 #include "DebugTools/Breakpoints.h"
 #include "DebugTools/SymbolImporter.h"
 #include "Elfheader.h"
@@ -68,6 +69,7 @@ static void PreLoadPrep()
 static void PostLoadPrep()
 {
 	resetCache();
+	EEMemory::UpdateRecompilerJitContextKeys(); // cpuRegs (Status/Config/EntryHi) was replaced
 //	WriteCP0Status(cpuRegs.CP0.n.Status.val);
 	if (EmuConfig.Cpu.EnableExperimentalEETLB)
 	{

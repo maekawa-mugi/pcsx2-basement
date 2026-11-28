@@ -4,6 +4,7 @@
 #include "DebugInterface.h"
 #include "Memory.h"
 #include "R5900.h"
+#include "EEMemory.h"
 #include "R5900OpcodeTables.h"
 #include "Debug.h"
 #include "VU.h"
@@ -560,6 +561,7 @@ void R5900DebugInterface::setRegister(int cat, int num, u128 newValue)
 			break;
 		case EECAT_CP0:
 			cpuRegs.CP0.r[num] = newValue._u32[0];
+			EEMemory::UpdateRecompilerJitContextKeys(); // Status/EntryHi/Config may have changed
 			break;
 		case EECAT_FPR:
 			fpuRegs.fpr[num].UL = newValue._u32[0];

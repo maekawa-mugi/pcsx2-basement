@@ -73,8 +73,9 @@ namespace EEMemory
 	// kernel code touching the same user page share one cache entry. Mapped segments above
 	// 0x80000000 keep the mode and a marker bit so they never match a kuseg key.
 	u32 GetRecompilerJitTranslationContextKey(bool high_segment);
-	// Keys of the context the current Full TLB block runs in: [0] kuseg, [1] mapped high
-	// segments. Every block entry stores them; Status/EntryHi/Config writes end the block.
+	// Keys of the current context: [0] kuseg, [1] mapped high segments (which also carries
+	// the full status key, Config.K0/DCE and ASID). Every Status/EntryHi/Config writer calls
+	// UpdateRecompilerJitContextKeys(); Full TLB block entries compare [1] with their guard.
 	extern u32 g_recompilerJitContextKeys[2];
 	void UpdateRecompilerJitContextKeys();
 	u64 ResolveRecompilerJitTranslation(u32 vaddr, u32 access_type);
