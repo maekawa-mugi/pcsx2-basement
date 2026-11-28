@@ -2454,7 +2454,11 @@ static void recFinishFullTLBBlockGuard()
 // ymm0/ymm1 are free at block entry. Needs proper testing in games (manual and Full TLB pages).
 static void recEmitCodeContentCheck(const u8* host, const u32* expected, u32 count)
 {
-	static const bool s_use_avx2 = cpuinfo_initialize() && cpuinfo_has_x86_avx2();
+	// PCSX2_EE_CODE_CHECK_SCALAR=1 keeps the CMP/JNE form, for A/B timing with one binary.
+	static const bool s_use_avx2 = [] {
+		const char* scalar = std::getenv("PCSX2_EE_CODE_CHECK_SCALAR");
+		return !(scalar && scalar[0] && scalar[0] != '0') && cpuinfo_initialize() && cpuinfo_has_x86_avx2();
+	}();
 
 	u32 vector_words = 0;
 	if (count >= 8 && s_use_avx2 && x86Emitter::use_avx)
