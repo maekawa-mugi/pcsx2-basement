@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "EEMmu.h"
+#include "EEMemory.h"
 
 #include <algorithm>
 #include <array>
@@ -612,6 +613,7 @@ namespace EEMmu
 		s_fast_lookup_dirty |= 1ULL << index;
 		AdvanceGeneration(s_tlb_entry_generations[index]);
 		AdvanceGeneration(s_translation_generation);
+		EEMemory::InvalidateRecompilerJitTranslations(index);
 	}
 
 	void InvalidateTranslations()
@@ -620,5 +622,6 @@ namespace EEMmu
 		for (u32& generation : s_tlb_entry_generations)
 			AdvanceGeneration(generation);
 		AdvanceGeneration(s_translation_generation);
+		EEMemory::InvalidateAllRecompilerJitTranslations();
 	}
 } // namespace EEMmu

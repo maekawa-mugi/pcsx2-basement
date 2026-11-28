@@ -257,6 +257,8 @@ TEST(EERecompilerMemory, JitTranslationResolverPublishesTaggedPhysicalPage)
 {
 	LiveEEStateGuard guard;
 	cpuRegs.pc = 0x20001004;
+	// Config.DCE=0 turns cache mode 3 into 2 (b05658538), so enable the data cache here.
+	cpuRegs.CP0.n.Config = 1U << 16;
 	tlb[0] = MakeEntry(0x10000000, 0x01000000, 0x01001000);
 
 	const u64 packed = EEMemory::ResolveRecompilerJitTranslation(
@@ -275,6 +277,65 @@ TEST(EERecompilerMemory, JitTranslationResolverPublishesTaggedPhysicalPage)
 	EXPECT_EQ(entry.translation_generation, EEMmu::GetTLBEntryGeneration(0));
 	EXPECT_EQ(entry.context_key, EEMemory::GetRecompilerJitTranslationContextKey(false));
 	EXPECT_EQ(entry.translation, packed);
+}
+
+// Generated code no longer checks TLB generations on a cache hit, so rewriting a TLB entry
+// must drop every JIT slot (load, store and cache kinds) filled from it, and nothing else.
+TEST(EERecompilerMemory, JitTranslationSlotsDroppedWithTheirTLBEntry)
+{
+	LiveEEStateGuard guard;
+	cpuRegs.pc = 0x20001004;
+	cpuRegs.CP0.n.Config = 1U << 16;
+	EEMmu::InvalidateTranslations();
+	tlb[0] = MakeEntry(0x10000000, 0x01000000, 0x01001000);
+	tlb[1] = MakeEntry(0x10002000, 0x01002000, 0x01003000);
+	EEMmu::InvalidateTLBEntry(0);
+	EEMmu::InvalidateTLBEntry(1);
+
+	auto slot = [](EEMmu::AccessType type, u32 vaddr) -> const EEMemory::RecompilerJitTranslationCacheEntry& {
+		return EEMemory::GetRecompilerJitTranslationCacheBase(type)[(vaddr >> 12) & (EEMemory::RECOMPILER_TRANSLATION_CACHE_SIZE - 1)];
+	};
+	auto resolve = [](EEMmu::AccessType type, u32 vaddr) {
+		return EEMemory::ResolveRecompilerJitTranslation(vaddr, static_cast<u32>(type));
+	};
+
+	resolve(EEMmu::AccessType::Load, 0x10000020); // tlb[0], even page
+	resolve(EEMmu::AccessType::Store, 0x10001020); // tlb[0], odd page
+	resolve(EEMmu::AccessType::Load, 0x10002020); // tlb[1]
+	EXPECT_EQ(slot(EEMmu::AccessType::Load, 0x10000020).virtual_page, 0x10000U);
+	EXPECT_EQ(slot(EEMmu::AccessType::Store, 0x10001020).virtual_page, 0x10001U);
+	EXPECT_EQ(slot(EEMmu::AccessType::Load, 0x10002020).virtual_page, 0x10002U);
+
+	// An unrelated rewrite keeps every slot.
+	EEMmu::InvalidateTLBEntry(5);
+	EXPECT_EQ(slot(EEMmu::AccessType::Load, 0x10000020).virtual_page, 0x10000U);
+	EXPECT_EQ(slot(EEMmu::AccessType::Store, 0x10001020).virtual_page, 0x10001U);
+
+	// Rewriting tlb[0] drops both of its slots but keeps tlb[1]'s.
+	tlb[0] = MakeEntry(0x10000000, 0x02000000, 0x02001000);
+	EEMmu::InvalidateTLBEntry(0);
+	EXPECT_EQ(slot(EEMmu::AccessType::Load, 0x10000020).virtual_page, 0xffffffffU);
+	EXPECT_EQ(slot(EEMmu::AccessType::Store, 0x10001020).virtual_page, 0xffffffffU);
+	EXPECT_EQ(slot(EEMmu::AccessType::Load, 0x10002020).virtual_page, 0x10002U);
+	EXPECT_EQ(static_cast<u32>(resolve(EEMmu::AccessType::Load, 0x10000020)), 0x02000000U);
+
+	// A slot refilled from another entry changes owner: invalidating the old owner keeps it.
+	const u32 aliased = 0x10002020 + EEMemory::RECOMPILER_TRANSLATION_CACHE_SIZE * 0x1000; // same slot as tlb[1]'s
+	tlb[2] = MakeEntry(aliased & ~0x1fffU, 0x03000000, 0x03001000);
+	EEMmu::InvalidateTLBEntry(2);
+	resolve(EEMmu::AccessType::Load, aliased);
+	EXPECT_EQ(slot(EEMmu::AccessType::Load, aliased).virtual_page, aliased >> 12);
+	EXPECT_EQ(slot(EEMmu::AccessType::Load, aliased).tlb_entry_index, 2U);
+	EEMmu::InvalidateTLBEntry(1);
+	EXPECT_EQ(slot(EEMmu::AccessType::Load, aliased).virtual_page, aliased >> 12);
+	EEMmu::InvalidateTLBEntry(2);
+	EXPECT_EQ(slot(EEMmu::AccessType::Load, aliased).virtual_page, 0xffffffffU);
+
+	// InvalidateTranslations (reset, savestate load) drops everything.
+	resolve(EEMmu::AccessType::Load, 0x10002020);
+	EEMmu::InvalidateTranslations();
+	EXPECT_EQ(slot(EEMmu::AccessType::Load, 0x10002020).virtual_page, 0xffffffffU);
+	EXPECT_EQ(slot(EEMmu::AccessType::Load, 0x10000020).virtual_page, 0xffffffffU);
 }
 
 TEST(EERecompilerMemory, JitStoreResolverStopsAtModifiedFault)

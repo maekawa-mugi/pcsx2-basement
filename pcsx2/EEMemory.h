@@ -21,7 +21,7 @@ namespace EEMemory
 	struct alignas(32) RecompilerJitTranslationCacheEntry
 	{
 		u32 virtual_page = 0xffffffff;
-		u32 translation_generation = 0;
+		u32 translation_generation = 0; // diagnostic; stale slots are dropped by InvalidateTLBEntry()
 		u32 context_key = 0;
 		u32 tlb_entry_index = RECOMPILER_TRANSLATION_NO_TLB_ENTRY;
 		u64 translation = 0;
@@ -65,6 +65,10 @@ namespace EEMemory
 	const u8* GetRecompilerAccessFaultAddress();
 	void ClearRecompilerAccessFault();
 	RecompilerJitTranslationCacheEntry* GetRecompilerJitTranslationCacheBase(EEMmu::AccessType access_type);
+	// Drop the JIT translation cache slots filled from TLB entry `tlb_index` (or all slots).
+	// Called by EEMmu::InvalidateTLBEntry() / InvalidateTranslations().
+	void InvalidateRecompilerJitTranslations(size_t tlb_index);
+	void InvalidateAllRecompilerJitTranslations();
 	// kuseg translation does not depend on the operating mode (only on ERL), so user code and
 	// kernel code touching the same user page share one cache entry. Mapped segments above
 	// 0x80000000 keep the mode and a marker bit so they never match a kuseg key.

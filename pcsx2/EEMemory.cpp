@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 
 namespace EEMemory
 {
@@ -32,6 +33,25 @@ namespace EEMemory
 	alignas(64) static std::array<RecompilerJitTranslationCacheEntry, RECOMPILER_TRANSLATION_CACHE_SIZE> s_recompiler_jit_load_translation_cache;
 	alignas(64) static std::array<RecompilerJitTranslationCacheEntry, RECOMPILER_TRANSLATION_CACHE_SIZE> s_recompiler_jit_store_translation_cache;
 	alignas(64) static std::array<RecompilerJitTranslationCacheEntry, RECOMPILER_TRANSLATION_CACHE_SIZE> s_recompiler_jit_cache_translation_cache;
+
+	// Which JIT translation cache slots were filled from each TLB entry, as bit
+	// (cache kind * RECOMPILER_TRANSLATION_CACHE_SIZE + slot). EEMmu::InvalidateTLBEntry()
+	// clears exactly those slots, so a cache hit in generated code needs no per-access TLB
+	// generation check. Needs proper testing under Linux, which refills the TLB constantly.
+	static constexpr u32 JIT_TRANSLATION_SLOT_COUNT = 3 * RECOMPILER_TRANSLATION_CACHE_SIZE;
+	static std::array<std::array<u64, JIT_TRANSLATION_SLOT_COUNT / 64>, EEMmu::TLB_ENTRY_COUNT> s_jit_translation_owners = {};
+
+	static RecompilerJitTranslationCacheEntry& GetJitTranslationSlot(u32 slot)
+	{
+		RecompilerJitTranslationCacheEntry* const caches[3] = {s_recompiler_jit_load_translation_cache.data(),
+			s_recompiler_jit_store_translation_cache.data(), s_recompiler_jit_cache_translation_cache.data()};
+		return caches[slot / RECOMPILER_TRANSLATION_CACHE_SIZE][slot % RECOMPILER_TRANSLATION_CACHE_SIZE];
+	}
+
+	static u32 GetJitTranslationCacheKind(EEMmu::AccessType access_type)
+	{
+		return access_type == EEMmu::AccessType::Load ? 0 : access_type == EEMmu::AccessType::Store ? 1 : 2;
+	}
 	static std::array<u32, vtlb_private::VTLB_PMAP_ITEMS> s_physical_write_generation;
 	static u32 s_scratchpad_write_generation = 0;
 
@@ -686,6 +706,27 @@ namespace EEMemory
 		return s_recompiler_jit_cache_translation_cache.data();
 	}
 
+	void InvalidateRecompilerJitTranslations(size_t tlb_index)
+	{
+		pxAssert(tlb_index < EEMmu::TLB_ENTRY_COUNT);
+		std::array<u64, JIT_TRANSLATION_SLOT_COUNT / 64>& owners = s_jit_translation_owners[tlb_index];
+		for (u32 word = 0; word < owners.size(); word++)
+		{
+			for (u64 bits = owners[word]; bits != 0; bits &= bits - 1)
+				GetJitTranslationSlot(word * 64 + static_cast<u32>(std::countr_zero(bits))) = {};
+			owners[word] = 0;
+		}
+	}
+
+	void InvalidateAllRecompilerJitTranslations()
+	{
+		s_recompiler_jit_load_translation_cache.fill({});
+		s_recompiler_jit_store_translation_cache.fill({});
+		s_recompiler_jit_cache_translation_cache.fill({});
+		for (auto& owners : s_jit_translation_owners)
+			owners.fill(0);
+	}
+
 	u32 g_recompilerJitContextKeys[2] = {};
 
 	void UpdateRecompilerJitContextKeys()
@@ -759,12 +800,18 @@ namespace EEMemory
 			else
 				FullTLBStats::Add(FullTLBStats::TranslationMissGeneration);
 		}
+		const u32 slot = GetJitTranslationCacheKind(access_type) * RECOMPILER_TRANSLATION_CACHE_SIZE +
+		                 (virtual_page & (RECOMPILER_TRANSLATION_CACHE_SIZE - 1));
+		if (entry.tlb_entry_index < EEMmu::TLB_ENTRY_COUNT)
+			s_jit_translation_owners[entry.tlb_entry_index][slot / 64] &= ~(1ULL << (slot % 64));
 		entry.host_page = host_page;
 		entry.translation = packed_translation;
 		entry.context_key = GetRecompilerJitTranslationContextKey(vaddr >= 0x80000000);
 		entry.tlb_entry_index = translation.matched_tlb_index >= 0 ?
 		                            static_cast<u32>(translation.matched_tlb_index) :
 		                            RECOMPILER_TRANSLATION_NO_TLB_ENTRY;
+		if (entry.tlb_entry_index < EEMmu::TLB_ENTRY_COUNT)
+			s_jit_translation_owners[entry.tlb_entry_index][slot / 64] |= 1ULL << (slot % 64);
 		entry.translation_generation = entry.tlb_entry_index != RECOMPILER_TRANSLATION_NO_TLB_ENTRY ?
 		                                   EEMmu::GetTLBEntryGeneration(entry.tlb_entry_index) :
 		                                   0;

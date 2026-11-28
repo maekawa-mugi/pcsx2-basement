@@ -638,21 +638,13 @@ static void DynGenFullTLBTranslate(const xRegister32& original_address, EEMmu::A
 	}
 	xCMP(ptr32[cache_entry + offsetof(EEMemory::RecompilerJitTranslationCacheEntry, context_key)], arg2regd);
 	xForwardJNE32 cache_miss_context;
-	xMOV(arg1regd, ptr32[cache_entry + offsetof(EEMemory::RecompilerJitTranslationCacheEntry, tlb_entry_index)]);
-	xCMP(arg1regd, EEMemory::RECOMPILER_TRANSLATION_NO_TLB_ENTRY);
-	xForwardJE8 cache_generation_matches;
-	xMOV(xRegister32(arg4reg.GetId()),
-		ptr32[xComplexAddress(arg2reg, const_cast<u32*>(EEMmu::GetTLBEntryGenerationBase()), arg1reg * 4)]);
-	xCMP(xRegister32(arg4reg.GetId()),
-		ptr32[cache_entry + offsetof(EEMemory::RecompilerJitTranslationCacheEntry, translation_generation)]);
-	xForwardJNE32 cache_miss_generation;
-	cache_generation_matches.SetTarget();
+	// No TLB generation check: EEMmu::InvalidateTLBEntry() drops every slot filled from
+	// the rewritten entry, so a slot that matches page and context is current.
 	xMOV(arg4reg, ptr64[cache_entry + offsetof(EEMemory::RecompilerJitTranslationCacheEntry, host_page)]);
 	xMOV(rax, ptr64[cache_entry + offsetof(EEMemory::RecompilerJitTranslationCacheEntry, translation)]);
 	xForwardJump32 translation_ready;
 
 	cache_miss_page.SetTarget();
-	cache_miss_generation.SetTarget();
 	cache_miss_context.SetTarget();
 	xMOV(arg1regd, original_address);
 	xMOV(arg2regd, static_cast<u32>(access_type));
