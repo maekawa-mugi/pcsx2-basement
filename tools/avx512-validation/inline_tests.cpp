@@ -343,6 +343,13 @@ namespace UpperSoftInline
 								for (auto& reg : g_vf)
 									for (u32& lane : reg)
 										lane = RandomFloat(rng);
+								// Every fourth iteration, force E=255 into some Fs/Ft/Q/I lanes so the
+								// extended-input MUL path (E=255 x 0, x [1,2), x small) is hit often.
+								if ((iter & 3) == 0)
+									for (int r : {1, 2, 33, 34})
+										for (u32& lane : g_vf[r])
+											if (rng() & 1)
+												lane |= 0x7f800000u;
 								g_vf[0][0] = g_vf[0][1] = g_vf[0][2] = 0;
 								g_vf[0][3] = 0x3f800000;
 								for (u32& s : g_status)

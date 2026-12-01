@@ -50,6 +50,15 @@ namespace AVX512Profile
 		SpuAdpcmCacheHits, // ADPCM blocks served from the decoded cache
 		SpuAdpcmDecodesFilter0, // ADPCM blocks decoded with filter id 0 (no prediction)
 		SpuAdpcmDecodesOther, // ADPCM blocks decoded with filter ids 1-15
+		// Lanes of MULs that failed the fast input check, by the other input's exponent when one
+		// input has E=255. Keep these seven contiguous and in this order (indexed from the JIT).
+		VuMulBigPartnerZero, // other input E=0 (zero or denormal)
+		VuMulBigPartnerBelowHalf, // other input E=1..125
+		VuMulBigPartnerHalf, // other input E=126 ([0.5, 1))
+		VuMulBigPartnerOne, // other input E=127 ([1, 2))
+		VuMulBigPartnerTwoUp, // other input E=128..254
+		VuMulBigBoth, // both inputs E=255
+		VuMulBigNone, // active lane without E=255 (another lane failed)
 		SoftCounterCount
 	};
 

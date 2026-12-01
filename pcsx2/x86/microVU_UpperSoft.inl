@@ -30,6 +30,50 @@ static void mVUemitSoftProfileCount(AVX512Profile::SoftCounter counter)
 		xADD(ptr64[AVX512Profile::SoftCounterPtr(counter)], 1);
 }
 
+// Profile only: classify each active lane of a MUL that failed the fast input check by the
+// exponent of the input that is not E=255 (see AVX512Profile::VuMulBigPartnerZero..None).
+// Reads the spilled inputs at [rsp+source_offset] / [rsp+operand_offset]; clobbers
+// eax, ecx, edx, r11 and EFLAGS.
+static constexpr std::array<u8, 256> s_vu_soft_big_partner_class = [] {
+	std::array<u8, 256> table = {};
+	for (int e = 0; e < 256; e++)
+		table[e] = static_cast<u8>(e == 0 ? 0 : e < 126 ? 1 : e == 126 ? 2 : e == 127 ? 3 : 4);
+	return table;
+}();
+
+static void mVUemitSoftMulBigInputHistogram(microVU& mVU, int source_offset, int operand_offset)
+{
+	for (int lane = 0; lane < 4; lane++)
+	{
+		if (!(s_vu_soft_lane_mask[_X_Y_Z_W] & (1u << lane)))
+			continue;
+		xMOV(eax, ptr32[rsp + source_offset + lane * 4]);
+		xSHR(eax, 23);
+		xAND(eax, 0xff);
+		xMOV(edx, ptr32[rsp + operand_offset + lane * 4]);
+		xSHR(edx, 23);
+		xAND(edx, 0xff);
+		xMOV64(r11, reinterpret_cast<uptr>(s_vu_soft_big_partner_class.data()));
+		xMOV(ecx, AVX512Profile::VuMulBigNone - AVX512Profile::VuMulBigPartnerZero);
+		xCMP(eax, 255);
+		xForwardJNE8 source_not_big;
+		xMOV(ecx, AVX512Profile::VuMulBigBoth - AVX512Profile::VuMulBigPartnerZero);
+		xCMP(edx, 255);
+		xForwardJE8 both_big;
+		xMOVZX(ecx, ptr8[xAddressVoid(r11, rdx, 1)]);
+		xForwardJump8 classified_by_operand;
+		source_not_big.SetTarget();
+		xCMP(edx, 255);
+		xForwardJNE8 neither_big;
+		xMOVZX(ecx, ptr8[xAddressVoid(r11, rax, 1)]);
+		both_big.SetTarget();
+		classified_by_operand.SetTarget();
+		neither_big.SetTarget();
+		xMOV64(r11, reinterpret_cast<uptr>(AVX512Profile::SoftCounterPtr(AVX512Profile::VuMulBigPartnerZero)));
+		xADD(ptr64[xAddressVoid(r11, rcx, 8)], 1);
+	}
+}
+
 // Binds fallback edges. While profiling, each edge first counts its reason and
 // then rejoins; otherwise the edges bind to the same place as before.
 class mVUSoftFailureJoin
@@ -2925,7 +2969,8 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 		constexpr int fast_operand = fast_source + 16;
 		constexpr int fast_booth_correction = fast_operand + 16;
 		constexpr int fast_product_zero = fast_booth_correction + 16;
-		constexpr int fast_booth_lane_mask = fast_product_zero + 16;
+		constexpr int fast_rebias = fast_product_zero + 16;
+		constexpr int fast_booth_lane_mask = fast_rebias + 16;
 		constexpr int fast_stack_size = (fast_booth_lane_mask + 4 + 15) & ~15;
 		mVUemitUpperSoftStackAlloc(fast_stack_size);
 		if (switch_native_mxcsr)
@@ -2961,10 +3006,36 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 			xMOVAPS(ptr128[rsp + fast_product_zero], native_power);
 			xPCMP.GTD(native_invalid, ptr128[s_vu_soft_max_finite]);
 			xPCMP.GTD(native_work, ptr128[s_vu_soft_max_finite]);
-			xPOR(native_invalid, native_work);
-			xMOVMSKPS(eax, native_invalid);
+			// E=255 inputs are ordinary finite values on the PS2 but Inf/NaN to the host. Times a zero
+			// or denormal they give a signed zero like any other input (product_zero handles it).
+			// Otherwise scale each E=255 input by 2^-1 through its exponent field, multiply, check the
+			// scaled product's range as usual and add the exponent steps back afterwards. Truncation and
+			// the Booth correction depend only on the mantissas, so the bits match PS2Float::DoMul; a
+			// product beyond E=255 saturates on the host and still fails the range check.
+			// Needs proper testing in games (harness: inline_tests).
+			xMOVAPS(native_product, native_invalid);
+			xPOR(native_product, native_work);
+			xPANDN(native_power, native_product);
+			xMOVMSKPS(eax, native_power);
 			xAND(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
-			fast_input_failed.emplace(Jcc_NotZero);
+			xForwardJZ32 no_extended_inputs;
+			xPAND(native_invalid, ptr128[s_vu_soft_hidden_bit]);
+			xPAND(native_work, ptr128[s_vu_soft_hidden_bit]);
+			xMOVAPS(native_product, ptr128[rsp + fast_source]);
+			xPSUB.D(native_product, native_invalid);
+			xMOVAPS(ptr128[rsp + fast_source], native_product);
+			xMOVAPS(native_product, ptr128[rsp + fast_operand]);
+			xPSUB.D(native_product, native_work);
+			xMOVAPS(ptr128[rsp + fast_operand], native_product);
+			xPADD.D(native_invalid, native_work);
+			xMOVAPS(native_work, ptr128[rsp + fast_product_zero]);
+			xPANDN(native_work, native_invalid);
+			xMOVAPS(ptr128[rsp + fast_rebias], native_work);
+			xForwardJump32 extended_inputs_scaled;
+			no_extended_inputs.SetTarget();
+			xPXOR(native_work, native_work);
+			xMOVAPS(ptr128[rsp + fast_rebias], native_work);
+			extended_inputs_scaled.SetTarget();
 			if (source_is_vf0_one)
 			{
 				xMOVAPS(native_product, ptr128[rsp + fast_source]);
@@ -3121,6 +3192,9 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 			xMOVMSKPS(eax, operand_is_vf0_one ? native_work : native_power);
 			xAND(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
 			fast_result_failed.emplace(Jcc_NotZero);
+			// Undo the E=255 input scaling (zero for other lanes and for zero products).
+			if (!operand_is_vf0_one)
+				xPADD.D(native_product, ptr128[rsp + fast_rebias]);
 		}
 
 		if (switch_native_mxcsr)
@@ -3197,6 +3271,15 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 		mVUemitSoftProfileCount(AVX512Profile::VuMulFastDone);
 		fast_normal_finished.emplace();
 
+		std::optional<xForwardJump32> input_histogram_join;
+		if (fast_input_failed.has_value() && AVX512Profile::Enabled())
+		{
+			fast_input_failed->SetTarget();
+			mVUemitSoftProfileCount(AVX512Profile::VuMulFailInput);
+			mVUemitSoftMulBigInputHistogram(mVU, fast_source, fast_operand);
+			input_histogram_join.emplace();
+			fast_input_failed.reset();
+		}
 		{
 			mVUSoftFailureJoin failures;
 			failures.Bind(fast_input_failed, AVX512Profile::VuMulFailInput);
@@ -3204,6 +3287,8 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 			failures.Bind(fast_corrected_product_failed, AVX512Profile::VuMulFailCorrected);
 			failures.Bind(fast_table_product_failed, AVX512Profile::VuMulFailTable);
 		}
+		if (input_histogram_join.has_value())
+			input_histogram_join->SetTarget();
 		if (switch_native_mxcsr)
 			xLDMXCSR(ptr32[mVU.index == 0 ? &EmuConfig.Cpu.VU0FPCR.bitmask : &EmuConfig.Cpu.VU1FPCR.bitmask]);
 		mVUemitUpperSoftStackFree(fast_stack_size);
