@@ -1229,7 +1229,14 @@ void GSDrawScanlineCodeGenerator::TestZ(const XYm& temp1, const XYm& temp2)
 			pand(temp2, ptr[_m_const + offsetof(GConstType, m_zmask) + m_sel.zpsm * vecsize]);
 		}
 
-		if (m_sel.zpsm == 0)
+#if USING_YMM
+		// The k-mask path compares unsigned directly (VPCMPUD), so it needs no sign flip. For
+		// zpsm != 0 both values are masked to 24/16 bits, where signed and unsigned agree.
+		const bool unsigned_kmask_compare = useKMask();
+#else
+		constexpr bool unsigned_kmask_compare = false;
+#endif
+		if (m_sel.zpsm == 0 && !unsigned_kmask_compare)
 		{
 			// GSVector4i o = GSVector4i::x80000000();
 
@@ -1247,9 +1254,9 @@ void GSDrawScanlineCodeGenerator::TestZ(const XYm& temp1, const XYm& temp2)
 			case ZTST_GEQUAL:
 				// test |= zso < zdo; // ~(zso >= zdo)
 #if USING_YMM
-				if (useKMask())
+				if (unsigned_kmask_compare)
 				{
-					actual.vpcmpgtd(Xbyak::Opmask(5), temp2, xym0);
+					actual.vpcmpud(Xbyak::Opmask(5), xym0, temp2, 1); // zs < zd (unsigned)
 					actual.korb(Xbyak::Opmask(2), Xbyak::Opmask(2), Xbyak::Opmask(5));
 					break;
 				}
@@ -1261,9 +1268,9 @@ void GSDrawScanlineCodeGenerator::TestZ(const XYm& temp1, const XYm& temp2)
 			case ZTST_GREATER: // TODO: tidus hair and chocobo wings only appear fully when this is tested as ZTST_GEQUAL
 				// test |= zso <= zdo; // ~(zso > zdo)
 #if USING_YMM
-				if (useKMask())
+				if (unsigned_kmask_compare)
 				{
-					actual.vpcmpd(Xbyak::Opmask(5), xym0, temp2, 2); // LE
+					actual.vpcmpud(Xbyak::Opmask(5), xym0, temp2, 2); // zs <= zd (unsigned)
 					actual.korb(Xbyak::Opmask(2), Xbyak::Opmask(2), Xbyak::Opmask(5));
 					break;
 				}

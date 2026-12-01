@@ -438,8 +438,6 @@ void GSSetupPrimCodeGenerator::Color()
 			else
 				vmulps(ymm0, ymm2, ptr[&g_const_256b.m_shift[8 - i]]);
 			cvttps2dq(xym0, xym0);
-			pand(xym0, mask16);
-			packusdw(xym0, xym0);
 
 			// VectorI b = (VectorI(db * shift[1 + i]) & mask16).pu32();
 
@@ -448,12 +446,11 @@ void GSSetupPrimCodeGenerator::Color()
 			else
 				vmulps(ymm1, ymm3, ptr[&g_const_256b.m_shift[8 - i]]);
 			cvttps2dq(xym1, xym1);
-			pand(xym1, mask16);
-			packusdw(xym1, xym1);
 
-			// m_local.d[i].rb = r.upl16(b);
-
-			punpcklwd(xym0, xym1);
+			// m_local.d[i].rb = r.upl16(b): each dword is (r & 0xffff) | (b << 16), so shift b
+			// and take its odd words (2 ops instead of pand/packusdw x2 + punpcklwd).
+			pslld(xym1, 16);
+			pblendw(xym0, xym1, 0xaa);
 			movdqa(_rip_local_di(i, rb), xym0);
 		}
 
@@ -476,8 +473,6 @@ void GSSetupPrimCodeGenerator::Color()
 			else
 				vmulps(ymm0, ymm2, ptr[&g_const_256b.m_shift[8 - i]]);
 			cvttps2dq(xym0, xym0);
-			pand(xym0, mask16);
-			packusdw(xym0, xym1);
 
 			// VectorI a = (VectorI(da * shift[1 + i]) & mask16).pu32();
 
@@ -486,12 +481,10 @@ void GSSetupPrimCodeGenerator::Color()
 			else
 				vmulps(ymm1, ymm3, ptr[&g_const_256b.m_shift[8 - i]]);
 			cvttps2dq(xym1, xym1);
-			pand(xym1, mask16);
-			packusdw(xym1, xym1);
 
-			// m_local.d[i].ga = g.upl16(a);
-
-			punpcklwd(xym0, xym1);
+			// m_local.d[i].ga = g.upl16(a), packed the same way as rb above.
+			pslld(xym1, 16);
+			pblendw(xym0, xym1, 0xaa);
 			movdqa(_rip_local_di(i, ga), xym0);
 		}
 	}
