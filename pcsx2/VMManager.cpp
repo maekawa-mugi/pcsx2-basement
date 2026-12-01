@@ -52,6 +52,7 @@
 #include "common/Error.h"
 #include "common/FileSystem.h"
 #include "common/FPControl.h"
+#include "common/HostSys.h"
 #include "common/ScopedGuard.h"
 #include "common/SettingsWrapper.h"
 #include "common/SmallString.h"
@@ -67,6 +68,7 @@
 #include "fmt/format.h"
 
 #include <atomic>
+#include <cstdlib>
 #include <mutex>
 #include <sstream>
 #include <common/RedtapeWilCom.h>
@@ -2379,21 +2381,37 @@ void VMManager::Internal::Throttle(bool vsync_start)
 		return;
 	}
 
-	// Conversion of delta from CPU ticks (microseconds) to milliseconds
-	const s32 msec = static_cast<s32>((sDeltaTime * -1000) / static_cast<s64>(GetTickFrequency()));
-
-	// If any integer value of milliseconds exists, sleep it off.
-	// Prior comments suggested that 1-2 ms sleeps were inaccurate on some OSes;
-	// further testing suggests instead that this was utter bullshit.
-	if (msec > 1)
+	// PCSX2_THROTTLE_OLD_SPIN=1 restores the old whole-millisecond sleep + bare spin for A/B timing.
+	static const bool s_old_spin = [] {
+		const char* env = std::getenv("PCSX2_THROTTLE_OLD_SPIN");
+		return env && env[0] != '\0' && env[0] != '0';
+	}();
+	if (s_old_spin)
 	{
-		Threading::Sleep(msec - 1);
+		// Conversion of delta from CPU ticks (microseconds) to milliseconds
+		const s32 msec = static_cast<s32>((sDeltaTime * -1000) / static_cast<s64>(GetTickFrequency()));
+
+		// If any integer value of milliseconds exists, sleep it off.
+		if (msec > 1)
+		{
+			Threading::Sleep(msec - 1);
+		}
+
+		// Spin the thread without sleeping until we finally reach our expected end time.
+		while (GetCPUTicks() < uExpectedEnd)
+		{
+		}
 	}
-
-	// Conversion to milliseconds loses some precision; after sleeping off whole milliseconds,
-	// spin the thread without sleeping until we finally reach our expected end time.
-	while (GetCPUTicks() < uExpectedEnd)
+	else
 	{
+		// Sleep to an absolute deadline shortly before the frame end, then spin the rest with PAUSE.
+		// The bare clock-read loop kept the SMT sibling (often a GS-SW or VU thread) starved and made
+		// up roughly a third of the EE thread's samples. Needs proper testing of pacing on each OS.
+		const u64 spin_ticks = GetTickFrequency() / 2000; // 0.5 ms
+		if (uExpectedEnd > iEnd + spin_ticks)
+			Threading::SleepUntil(uExpectedEnd - spin_ticks);
+		while (GetCPUTicks() < uExpectedEnd)
+			ShortSpin();
 	}
 
 	if (!vsync_start)
