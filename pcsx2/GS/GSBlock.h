@@ -1630,7 +1630,26 @@ public:
 	{
 		//printf("ReadAndExpandBlock8_32\n");
 
-#if _M_SSE >= 0x501
+#if defined(__AVX512VBMI__) && defined(__AVX512VL__)
+
+		// Per 64-byte column: one VPERMB unswizzles it into four 16-pixel rows (as ReadColumn8), then each
+		// row is widened to dwords and looked up with one 16-element gather (16 gathers per block instead of
+		// 32 eight-element ones and no shift/mask index building). Checked with swizzle_test ReadAndExpand8;
+		// needs timing on more CPUs.
+		for (int c = 0; c < 4; c++)
+		{
+			const __m512i rows = _mm512_permutexvar_epi8(_mm512_load_si512(k_vbmi.r8[c]), _mm512_loadu_si512(src + c * 64));
+			_mm512_storeu_si512(dst, _mm512_i32gather_epi32(_mm512_cvtepu8_epi32(_mm512_castsi512_si128(rows)), pal, 4));
+			dst += dstpitch;
+			_mm512_storeu_si512(dst, _mm512_i32gather_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(rows, 1)), pal, 4));
+			dst += dstpitch;
+			_mm512_storeu_si512(dst, _mm512_i32gather_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(rows, 2)), pal, 4));
+			dst += dstpitch;
+			_mm512_storeu_si512(dst, _mm512_i32gather_epi32(_mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(rows, 3)), pal, 4));
+			dst += dstpitch;
+		}
+
+#elif _M_SSE >= 0x501
 
 		const GSVector8i* s = (const GSVector8i*)src;
 
