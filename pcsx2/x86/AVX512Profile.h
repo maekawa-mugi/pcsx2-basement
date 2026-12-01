@@ -100,6 +100,10 @@ namespace AVX512Profile
 		VuSrtRcpCacheMiss,
 		VuDivCacheHit, // soft-float lower: DIV/RSQRT kernel cache
 		VuDivCacheMiss,
+		EeDivCacheHit, // EE soft-float DIV/SQRT result caches (DIV includes RSQRT's inner divide)
+		EeDivCacheMiss,
+		EeSqrtCacheHit,
+		EeSqrtCacheMiss,
 		SoftCounterCount
 	};
 

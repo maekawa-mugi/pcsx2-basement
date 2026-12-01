@@ -7,6 +7,7 @@
 #include "iR5900.h"
 #include "microVU_SoftFloatTables.h"
 #include "SoftFloatEmitter.h"
+#include "x86/AVX512Profile.h"
 
 // SSE4.1 PTEST replaces xor+CMPEQSS+MOVMSKPS+AND (zero) and MOVMSKPS+AND (sign) for the lane-0 DIV/SQRT/RSQRT
 // checks. ZF=1 means "is zero" / "is positive", so zero callers branch with JNZ. With DAZ the exponent-only mask
@@ -120,6 +121,78 @@ static const void* s_fpuSoftDivExact;
 static const void* s_fpuSoftDivCapExact;
 static const void* s_fpuSoftSqrtExact;
 static const void* s_fpuSoftRsqrtExact;
+
+// Result caches for the bit-serial SRT DIV/SQRT kernels (pure functions of their raw inputs), one
+// direct-mapped table per entry: {key a, key b, raw result, flags | valid bit 31}. EE thread only.
+static constexpr u32 FPU_SOFT_CACHE_ENTRIES = 4096;
+alignas(64) static u32 s_fpuSoftDivCache[FPU_SOFT_CACHE_ENTRIES][4];
+alignas(64) static u32 s_fpuSoftDivCapCache[FPU_SOFT_CACHE_ENTRIES][4];
+alignas(64) static u32 s_fpuSoftSqrtCache[FPU_SOFT_CACHE_ENTRIES][4];
+
+// Emits a wrapper with the kernel's ABI (eax = a, edx = b unless unary -> eax = result, edx = flags)
+// that serves repeated inputs from the table and otherwise calls the kernel and fills the entry.
+// Clobbers ecx, r10, r11 on a hit; a miss clobbers what the kernel does. Keeps the kernel's stack
+// alignment (24 bytes + return address). Needs proper testing.
+static const void* fpuEmitSoftResultCache(const void* kernel, u32 (*table)[4], bool unary,
+	AVX512Profile::SoftCounter hit, AVX512Profile::SoftCounter miss)
+{
+	const void* const entry = xGetAlignedCallTarget();
+	xMOV(ecx, eax);
+	if (!unary)
+	{
+		xMOV(r10d, edx);
+		xSHR(r10d, 7);
+		xXOR(ecx, r10d);
+	}
+	xMOV(r10d, ecx);
+	xSHR(r10d, 12);
+	xXOR(ecx, r10d);
+	xAND(ecx, FPU_SOFT_CACHE_ENTRIES - 1);
+	xSHL(ecx, 4);
+	xMOV64(r11, reinterpret_cast<uptr>(table));
+	xADD(r11, rcx);
+	xCMP(eax, ptr32[r11]);
+	xForwardJNE8 miss_a;
+	std::optional<xForwardJNE8> miss_b;
+	if (!unary)
+	{
+		xCMP(edx, ptr32[r11 + 4]);
+		miss_b.emplace();
+	}
+	xMOV(r10d, ptr32[r11 + 12]);
+	xTEST(r10d, r10d);
+	xForwardJNS8 miss_invalid;
+	xMOV(eax, ptr32[r11 + 8]);
+	xMOV(edx, r10d);
+	xAND(edx, 0x7fffffff);
+	if (AVX512Profile::Enabled())
+		xADD(ptr64[AVX512Profile::SoftCounterPtr(hit)], 1);
+	xRET();
+
+	miss_a.SetTarget();
+	if (miss_b)
+		miss_b->SetTarget();
+	miss_invalid.SetTarget();
+	if (AVX512Profile::Enabled())
+		xADD(ptr64[AVX512Profile::SoftCounterPtr(miss)], 1);
+	xSUB(rsp, 24);
+	xMOV(ptr32[rsp], eax);
+	xMOV(ptr32[rsp + 4], edx);
+	xMOV(ptr64[rsp + 8], r11);
+	xCALL(kernel);
+	xMOV(r11, ptr64[rsp + 8]);
+	xMOV(ecx, ptr32[rsp]);
+	xMOV(ptr32[r11], ecx);
+	xMOV(ecx, ptr32[rsp + 4]);
+	xMOV(ptr32[r11 + 4], ecx);
+	xMOV(ptr32[r11 + 8], eax);
+	xMOV(ecx, edx);
+	xOR(ecx, 0x80000000);
+	xMOV(ptr32[r11 + 12], ecx);
+	xADD(rsp, 24);
+	xRET();
+	return entry;
+}
 alignas(16) static FPControlRegister s_fpuSoftSqrtChopMode;
 
 
@@ -1008,6 +1081,13 @@ void GenerateSoftFloatKernels()
 		};
 
 		s_fpuSoftSqrtExact = generate_sqrt_kernel();
+		// RSQRT (generated below) calls these too, so it shares the DIV and SQRT caches.
+		s_fpuSoftDivExact = fpuEmitSoftResultCache(s_fpuSoftDivExact, s_fpuSoftDivCache, false,
+			AVX512Profile::EeDivCacheHit, AVX512Profile::EeDivCacheMiss);
+		s_fpuSoftDivCapExact = fpuEmitSoftResultCache(s_fpuSoftDivCapExact, s_fpuSoftDivCapCache, false,
+			AVX512Profile::EeDivCacheHit, AVX512Profile::EeDivCacheMiss);
+		s_fpuSoftSqrtExact = fpuEmitSoftResultCache(s_fpuSoftSqrtExact, s_fpuSoftSqrtCache, true,
+			AVX512Profile::EeSqrtCacheHit, AVX512Profile::EeSqrtCacheMiss);
 
 		{
 			// Internal ABI: eax = numerator Fs, edx = radicand Ft. Returns eax = raw
