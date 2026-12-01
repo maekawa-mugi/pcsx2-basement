@@ -649,9 +649,55 @@ namespace UpperSoftInline
 			static_cast<unsigned long long>(exact_checked));
 		return 0;
 	}
+	// mVUemitSoftSFlagWriteback: the PDEP form must equal the shift/mask form for every status nibble,
+	// sticky nibble and incoming flag-register value (COP2 form: writes gprF0 in place).
+	int RunSFlagWriteback()
+	{
+		void* code = mmap(nullptr, 1 << 20, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+		if (code == MAP_FAILED)
+			return 1;
+		xSetPtr(static_cast<u8*>(code));
+		static microVU vu;
+		vu.cop2 = 1;
+		using Fn = u32 (*)(u32 status, u32 current, u32 sticky);
+		Fn fns[2];
+		for (int pdep = 0; pdep < 2; pdep++)
+		{
+			const bool saved = g_cpu.hasFastPext;
+			g_cpu.hasFastPext = pdep != 0;
+			xAlignPtr(16);
+			fns[pdep] = reinterpret_cast<Fn>(xGetAlignedCallTarget());
+			xPUSH(r12);
+			xMOV(r12d, edi);
+			xMOV(ecx, edx);
+			xMOV(edx, esi);
+			mVUemitSoftSFlagWriteback(vu, edx, ecx);
+			xMOV(eax, r12d);
+			xPOP(r12);
+			xRET();
+			g_cpu.hasFastPext = saved;
+		}
+		std::mt19937 rng(0x53464c47);
+		u64 checked = 0;
+		for (u32 current = 0; current < 16; current++)
+			for (u32 sticky = 0; sticky < 16; sticky++)
+				for (int i = 0; i < 64; i++)
+				{
+					const u32 status = i == 0 ? 0 : i == 1 ? 0xffffffffu : rng();
+					const u32 a = fns[0](status, current, sticky), b = fns[1](status, current, sticky);
+					checked++;
+					if (a != b)
+					{
+						std::printf("FAIL SFlag writeback PDEP status=%08x current=%x sticky=%x shift=%08x pdep=%08x\n", status, current, sticky, a, b);
+						return 1;
+					}
+				}
+		std::printf("PASS SFlag writeback: PDEP form == shift/mask form, %llu cases\n", static_cast<unsigned long long>(checked));
+		return 0;
+	}
 } // namespace UpperSoftInline
 
 int TestUpperSoftInline()
 {
-	return UpperSoftInline::Run() | UpperSoftInline::RunMaddHints();
+	return UpperSoftInline::Run() | UpperSoftInline::RunMaddHints() | UpperSoftInline::RunSFlagWriteback();
 }
