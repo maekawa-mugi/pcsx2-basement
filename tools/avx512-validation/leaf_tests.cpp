@@ -359,6 +359,13 @@ int TestInterpreterLeaves()
 	auto& src = Reference::decoder.mb8;
 	fast = measure([&](int) { InterpreterAVX512::YUVToRGB(&src.Y[0][0], &src.Cb[0][0], &src.Cr[0][0], &pixels); }, 50000);
 	std::printf("BENCH IPU YUV SSE2 %.3f AVX512 %.3f ns/macroblock speedup %.3f\n", base, fast, base / fast);
+	// Sign-only CSC: conversion + separate 1 KiB sign pass vs the folded conversion (2c1df3b42).
+	base = measure([&](int) {
+		InterpreterAVX512::YUVToRGB(&src.Y[0][0], &src.Cb[0][0], &src.Cr[0][0], &pixels);
+		InterpreterAVX512::CSCThresholdSign(&pixels, 0, 0, true);
+	}, 50000);
+	fast = measure([&](int) { InterpreterAVX512::YUVToRGBSign(&src.Y[0][0], &src.Cb[0][0], &src.Cr[0][0], &pixels); }, 50000);
+	std::printf("BENCH IPU YUV sign-only two-pass %.3f folded %.3f ns/macroblock speedup %.3f\n", base, fast, base / fast);
 	return 0;
 }
 
