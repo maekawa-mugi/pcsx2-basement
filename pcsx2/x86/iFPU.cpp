@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+#include "common/Perf.h"
 #include "Common.h"
 #include "R5900OpcodeTables.h"
 #include "iR5900.h"
@@ -130,6 +131,14 @@ void GenerateSoftFloatKernels()
 		return;
 
 	MicroVUSoftFloatTables::InitializeCorrectionTables();
+
+	// Name the whole kernel region for perf/VTune (PCSX2_PERF_JIT); otherwise its samples are bare
+	// addresses in the EE thread.
+	struct RegisterKernelsOnExit
+	{
+		u8* start;
+		~RegisterKernelsOnExit() { Perf::ee.Register(start, static_cast<size_t>(xGetPtr() - start), "SoftFloatKernels"); }
+	} register_kernels_on_exit{xGetPtr()};
 
 	{
 		for (int subtract = 0; subtract < 2; subtract++)
