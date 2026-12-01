@@ -77,9 +77,12 @@ static void mVUemitSoftMulBigInputHistogram(microVU& mVU, int source_offset, int
 // Profile only: classify each active lane of a MADD/MSUB whose register-path product failed
 // (see AVX512Profile::VuMaddProductBigAccFar..Other). Clobbers eax, ecx, edx, r10, r11, EFLAGS.
 static void mVUemitSoftMaddProductFailureHistogram(microVU& mVU, const xmm& source, const xmm& operand,
-	const xmm& accumulator, const xmm& failed, const xmm& product)
+	const xmm& accumulator, const xmm& failed, const xmm& product,
+	AVX512Profile::SoftCounter bucket_base = AVX512Profile::VuMaddProductBigAccFar)
 {
 	using namespace AVX512Profile;
+	// Bucket offsets are relative to VuMaddProductBigAccFar; MUL passes its own block of the same layout.
+	const int shift = static_cast<int>(bucket_base) - static_cast<int>(VuMaddProductBigAccFar);
 	for (int lane = 0; lane < 4; lane++)
 	{
 		xPEXTR.D(eax, failed, lane);
@@ -88,7 +91,7 @@ static void mVUemitSoftMaddProductFailureHistogram(microVU& mVU, const xmm& sour
 		// Host product class, counted separately for the "other" bucket below.
 		xPEXTR.D(eax, product, lane);
 		xAND(eax, 0x7fffffff);
-		xMOV64(r11, reinterpret_cast<uptr>(SoftCounterPtr(VuMaddProductHostTiny)));
+		xMOV64(r11, reinterpret_cast<uptr>(SoftCounterPtr(static_cast<SoftCounter>(VuMaddProductHostTiny + shift))));
 		xCMP(eax, 0x800000);
 		xForwardJAE8 not_tiny;
 		xADD(ptr64[r11], 1);
@@ -143,7 +146,7 @@ static void mVUemitSoftMaddProductFailureHistogram(microVU& mVU, const xmm& sour
 		normal_done_high.SetTarget();
 		source_zero.SetTarget();
 		operand_zero.SetTarget();
-		xMOV64(r11, reinterpret_cast<uptr>(SoftCounterPtr(VuMaddProductBigAccFar)));
+		xMOV64(r11, reinterpret_cast<uptr>(SoftCounterPtr(bucket_base)));
 		xADD(ptr64[xAddressVoid(r11, rcx, 8)], 1);
 		lane_ok.SetTarget();
 	}
@@ -3187,6 +3190,21 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 			// the Booth correction depend only on the mantissas, so the bits match PS2Float::DoMul; a
 			// product beyond E=255 saturates on the host and still fails the range check.
 			// Needs proper testing in games (harness: inline_tests).
+			// The same applies when the exponent sum reaches 254 (Ea + Eb >= 381): the PS2 result can
+			// be E=255 (8% of Katamari's MULs failed the table path for exactly this), so scale the
+			// source there too, unless Ft is the E=255 input that gets scaled instead.
+			xMOVAPS(native_product, ptr128[rsp + fast_source]);
+			xPSRL.D(native_product, 23);
+			xPAND(native_product, ptr128[s_vu_soft_exp_mask]);
+			xMOVAPS(native_power, ptr128[rsp + fast_operand]);
+			xPSRL.D(native_power, 23);
+			xPAND(native_power, ptr128[s_vu_soft_exp_mask]);
+			xPADD.D(native_product, native_power);
+			xPCMP.GTD(native_product, ptr128[s_vu_soft_exp_sum_380]);
+			xMOVAPS(native_power, native_work);
+			xPANDN(native_power, native_product);
+			xPOR(native_invalid, native_power);
+			xMOVAPS(native_power, ptr128[rsp + fast_product_zero]);
 			xMOVAPS(native_product, native_invalid);
 			xPOR(native_product, native_work);
 			xPANDN(native_power, native_product);
@@ -3352,7 +3370,24 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 		}
 		else
 		{
-			xMOVAPS(native_product, source);
+			// Times VF0.w = 1.0 the product is the source, except that PS2 zeros (E=0, including
+			// denormals) give a signed zero. Mark them like the general path's product_zero so they no
+			// longer fail the range check below (as the MADD times-VF0.w path does).
+			xPAND(native_work, source, ptr128[s_vu_soft_abs]);
+			xMOVAPS(native_invalid, ptr128[s_vu_soft_hidden_bit]);
+			xPCMP.GTD(native_invalid, native_work);
+			xPAND(native_power, source, ptr128[s_vu_soft_sign]);
+			if (x86Emitter::use_avx)
+			{
+				xPBLEND.VB(native_product, source, native_power, native_invalid);
+			}
+			else
+			{
+				xMOVAPS(native_product, native_invalid);
+				xPANDN(native_product, source);
+				xPAND(native_power, native_invalid);
+				xPOR(native_product, native_power);
+			}
 		}
 		std::optional<xForwardJump32> fast_result_failed;
 		if (!operand_is_vf0_zero)
@@ -3361,9 +3396,8 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 			xPSUB.D(native_work, ptr128[s_vu_soft_hidden_bit]);
 			xPXOR(native_work, ptr128[s_vu_soft_sign]);
 			xPCMP.GTD(native_work, ptr128[s_vu_soft_safe_range_biased_max]);
-			if (!operand_is_vf0_one)
-				xPANDN(native_power, native_invalid, native_work);
-			xMOVMSKPS(eax, operand_is_vf0_one ? native_work : native_power);
+			xPANDN(native_power, native_invalid, native_work);
+			xMOVMSKPS(eax, native_power);
 			xAND(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
 			fast_result_failed.emplace(Jcc_NotZero);
 			// Undo the E=255 input scaling (zero for other lanes and for zero products).
@@ -3382,10 +3416,10 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 			// One table index from the sign and zero lane masks gives both the MAC nibbles and Z/S.
 			// (The old times-VF0.xyz path ORed the zero lanes in x86 order into the PS2-ordered MAC.)
 			xMOVMSKPS(eax, native_product);
-			if (!operand_is_vf0_zero && !operand_is_vf0_one)
+			if (!operand_is_vf0_zero)
 				xMOVMSKPS(edx, native_invalid);
 			mVUemitSoftMacStatusFromLaneMasks(result_offset, s_vu_soft_lane_mask[_X_Y_Z_W],
-				!operand_is_vf0_zero && !operand_is_vf0_one, operand_is_vf0_zero, needs_mac_flags, needs_status_flags);
+				!operand_is_vf0_zero, operand_is_vf0_zero, needs_mac_flags, needs_status_flags);
 		}
 		mVUemitSoftFlagWriteback(mVU, result_offset, op);
 		mVUemitUpperSoftStackFree(fast_stack_size);
@@ -3401,6 +3435,17 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 			input_histogram_join.emplace();
 			fast_input_failed.reset();
 		}
+		std::optional<xForwardJump32> table_histogram_join;
+		if (fast_table_product_failed.has_value() && AVX512Profile::Enabled())
+		{
+			// Profile only: failing lanes of the table-corrected product (mask in native_power).
+			fast_table_product_failed->SetTarget();
+			mVUemitSoftProfileCount(AVX512Profile::VuMulFailTable);
+			mVUemitSoftMaddProductFailureHistogram(mVU, source, native_operand, source, native_power, native_product,
+				AVX512Profile::VuMulTableBigAccFar);
+			table_histogram_join.emplace();
+			fast_table_product_failed.reset();
+		}
 		{
 			mVUSoftFailureJoin failures;
 			failures.Bind(fast_input_failed, AVX512Profile::VuMulFailInput);
@@ -3408,6 +3453,8 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 			failures.Bind(fast_corrected_product_failed, AVX512Profile::VuMulFailCorrected);
 			failures.Bind(fast_table_product_failed, AVX512Profile::VuMulFailTable);
 		}
+		if (table_histogram_join.has_value())
+			table_histogram_join->SetTarget();
 		if (input_histogram_join.has_value())
 			input_histogram_join->SetTarget();
 		if (switch_native_mxcsr)
@@ -4362,6 +4409,24 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 	// without adding a branch to generated code.
 	if (!switch_mxcsr && g_cpu.vectorISA >= ProcessorFeatures::VectorISA::AVX2)
 	{
+		// The packed helper gives up on any E=0 or E=255 input of an active lane, which was 98% of
+		// single-lane MADDs in Katamari (mostly an E=255 Fs). Check the lane's Fs/Ft/ACC exponent
+		// fields here and go straight to the per-lane kernel instead of calling a helper that fails.
+		std::optional<xForwardJump32> skip_packed[3];
+		if (_XYZW_SS)
+		{
+			const int active_lane = _X ? 0 : (_Y ? 1 : (_Z ? 2 : 3));
+			const int offsets[3] = {source_values, operand_values, accumulator_values};
+			for (int i = 0; i < 3; i++)
+			{
+				// (e - hidden) > (254 - 1) << 23 unsigned  <=>  e == 0 || e == 255
+				xMOV(eax, ptr32[rsp + offsets[i] + active_lane * 4]);
+				xAND(eax, 0x7f800000);
+				xSUB(eax, 0x00800000);
+				xCMP(eax, 0x7e800000);
+				skip_packed[i].emplace(Jcc_Above);
+			}
+		}
 		xLEA(rax, ptr[rsp + source_values]);
 		xLEA(rdx, ptr[rsp + operand_values]);
 		xLEA(rcx, ptr[rsp + accumulator_values]);
@@ -4376,6 +4441,11 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		xMOVAPS(native_product, resultPtr(offsetof(VuSoftFmacJitResult, value)));
 		outlined_result_ready.emplace();
 		outlined_common_failed.SetTarget();
+		for (std::optional<xForwardJump32>& skip : skip_packed)
+		{
+			if (skip.has_value())
+				skip->SetTarget();
+		}
 	}
 	// The lane mask is known while recompiling. Emit one semiraw multiply/add
 	// call per active lane instead of a four-iteration runtime search and avoid

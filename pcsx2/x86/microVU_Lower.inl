@@ -100,10 +100,14 @@ static void mVUGenerateLowerSrtReciprocalSoftExactKernel(microVU& mVU)
 	xForwardJNE32 srt_reciprocal_cache_miss_key;
 	xMOV(eax, ptr32[r11 + offsetof(microVUSoftUnaryCacheEntry, result)]);
 	xMOV(edx, ptr32[r11 + offsetof(microVUSoftUnaryCacheEntry, exception)]);
+	if (AVX512Profile::Enabled())
+		xADD(ptr64[AVX512Profile::SoftCounterPtr(AVX512Profile::VuSrtRcpCacheHit)], 1);
 	xForwardJump32 srt_reciprocal_finished;
 
 	srt_reciprocal_cache_miss_invalid.SetTarget();
 	srt_reciprocal_cache_miss_key.SetTarget();
+	if (AVX512Profile::Enabled())
+		xADD(ptr64[AVX512Profile::SoftCounterPtr(AVX512Profile::VuSrtRcpCacheMiss)], 1);
 	xMOV(edx, eax);
 	xAND(edx, 0x7f800000);
 	xForwardJZ32 srt_reciprocal_divisor_zero;
@@ -217,6 +221,8 @@ static mVUSoftDivCapTailPatch mVUGenerateLowerDivSoftExactKernel(microVU& mVU)
 	xForwardJNE32 division_cache_miss_b;
 	xMOV(eax, ptr32[r11 + offsetof(microVUSoftLowerCacheEntry, result)]);
 	xMOV(edx, ptr32[r11 + offsetof(microVUSoftLowerCacheEntry, exception)]);
+	if (AVX512Profile::Enabled())
+		xADD(ptr64[AVX512Profile::SoftCounterPtr(AVX512Profile::VuDivCacheHit)], 1);
 	std::optional<xForwardJump32> division_cache_result_ready;
 	if (use_avx512_cache_hit_fast)
 	{
@@ -229,6 +235,8 @@ static mVUSoftDivCapTailPatch mVUGenerateLowerDivSoftExactKernel(microVU& mVU)
 	division_cache_miss_invalid.SetTarget();
 	division_cache_miss_a.SetTarget();
 	division_cache_miss_b.SetTarget();
+	if (AVX512Profile::Enabled())
+		xADD(ptr64[AVX512Profile::SoftCounterPtr(AVX512Profile::VuDivCacheMiss)], 1);
 	if (use_avx512_cache_hit_fast)
 	{
 		xSUB(rsp, stack_size);

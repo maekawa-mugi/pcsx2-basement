@@ -49,6 +49,8 @@ alignas(16) static constexpr u32 s_vu_soft_sign[4] = {0x80000000, 0x80000000, 0x
 alignas(16) static constexpr u32 s_vu_soft_abs[4] = {0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff};
 alignas(16) static constexpr u32 s_vu_soft_max_finite[4] = {0x7f7fffff, 0x7f7fffff, 0x7f7fffff, 0x7f7fffff};
 alignas(16) static constexpr u32 s_vu_soft_max_safe[4] = {0x7f7ffffe, 0x7f7ffffe, 0x7f7ffffe, 0x7f7ffffe};
+// Ea + Eb > 380: the product exponent before normalisation is at least 254.
+alignas(16) static constexpr u32 s_vu_soft_exp_sum_380[4] = {380, 380, 380, 380};
 alignas(16) static constexpr u32 s_vu_soft_safe_range_biased_max[4] = {0xfefffffe, 0xfefffffe, 0xfefffffe, 0xfefffffe};
 alignas(16) static constexpr u32 s_vu_soft_finite_range_biased_max[4] = {0xfeffffff, 0xfeffffff, 0xfeffffff, 0xfeffffff};
 alignas(16) static constexpr u32 s_vu_soft_exp_field[4] = {0x7f800000, 0x7f800000, 0x7f800000, 0x7f800000};

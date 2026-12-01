@@ -86,6 +86,20 @@ namespace AVX512Profile
 		// Register dot-product chains (MULA bc + MADDA bc ... + MADD bc) emitted back to back, by length.
 		VuDotFusion3,
 		VuDotFusion4,
+		// MUL table-path product failures, same buckets and order as VuMaddProductBigAccFar..HostHuge.
+		VuMulTableBigAccFar,
+		VuMulTableBigAccNear,
+		VuMulTableOverflow,
+		VuMulTableUnderflow,
+		VuMulTableOther,
+		VuMulTableSum254,
+		VuMulTableZeroInput,
+		VuMulTableHostTiny,
+		VuMulTableHostHuge,
+		VuSrtRcpCacheHit, // soft-float lower: SRT reciprocal kernel cache
+		VuSrtRcpCacheMiss,
+		VuDivCacheHit, // soft-float lower: DIV/RSQRT kernel cache
+		VuDivCacheMiss,
 		SoftCounterCount
 	};
 
