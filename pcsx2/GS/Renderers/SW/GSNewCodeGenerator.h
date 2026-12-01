@@ -5,6 +5,7 @@
 
 #include "GS/MultiISA.h"
 #include "common/Assertions.h"
+#include <cstdlib>
 #include "common/emitter/x86types.h"
 
 // Xbyak pulls in windows.h, and breaks everything.
@@ -62,12 +63,23 @@ public:
 	const RipType rip{};
 	const Xbyak::AddressFrame ptr{0}, byte{8}, word{16}, dword{32}, qword{64}, xword{128}, yword{256}, zword{512};
 
+	// PCSX2_GS_SW_NO_AVX512=1: build the SW renderer JIT without its AVX-512 forms (ZMM stores, k masks,
+	// EVEX temps) on AVX-512 hosts, to measure their cost and side effects (e.g. on SMT siblings).
+	static bool SoftwareJitAVX512Disabled()
+	{
+		static const bool disabled = [] {
+			const char* env = std::getenv("PCSX2_GS_SW_NO_AVX512");
+			return env && env[0] != '0' && env[0] != 0;
+		}();
+		return disabled;
+	}
+
 	GSNewCodeGenerator(void* code, size_t maxsize)
 		: actual(maxsize, code)
 		, hasAVX(g_cpu.vectorISA >= ProcessorFeatures::VectorISA::AVX)
 		, hasAVX2(g_cpu.vectorISA >= ProcessorFeatures::VectorISA::AVX2)
 		, hasFMA(g_cpu.hasFMA)
-		, hasAVX512(hasAVX2 && x86Emitter::avx512.HasCore())
+		, hasAVX512(hasAVX2 && x86Emitter::avx512.HasCore() && !SoftwareJitAVX512Disabled())
 	{
 	}
 

@@ -112,6 +112,16 @@ namespace x86Emitter
 	// ------------------------------------------------------------------------
 	// BMI extra instruction requires BMI1/BMI2
 	extern const xImplBMI_RVM xMULX, xPDEP, xPEXT, xANDN_S; // Warning xANDN is already used by SSE
+
+	// Set while a recompiler that uses XMM16-31 / k registers emits code (EE, microVU); with
+	// PCSX2_POISON_CALL_CLOBBERS=1 xFastCall then poisons those registers after the call.
+	extern thread_local bool g_poison_call_clobbers_scope;
+	struct PoisonCallClobbersScope
+	{
+		bool saved = g_poison_call_clobbers_scope;
+		PoisonCallClobbersScope() { g_poison_call_clobbers_scope = true; }
+		~PoisonCallClobbersScope() { g_poison_call_clobbers_scope = saved; }
+	};
 	extern const xImplBMI_RVM xSHLX, xSARX, xSHRX; // xSHLX(dst, count, src): count in VEX.vvvv, src may be memory
 
 	//////////////////////////////////////////////////////////////////////////////////////////

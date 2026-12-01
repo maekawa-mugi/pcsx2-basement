@@ -3137,6 +3137,7 @@ static void recRecompile(const u32 startpc)
 	u32 i = 0;
 	u32 willbranch3 = 0;
 	const FullTLBCompileScope full_tlb_compile_scope(startpc);
+	const x86Emitter::PoisonCallClobbersScope poison_call_clobbers_scope;
 
 	pxAssert(startpc);
 

@@ -18,6 +18,10 @@
 
 #include "common/emitter/internal.h"
 
+#include "common/HostSys.h"
+
+#include <cstdlib>
+
 namespace x86Emitter
 {
 
@@ -37,6 +41,49 @@ namespace x86Emitter
 	const xImpl_JmpCall xJMP = {true};
 	const xImpl_JmpCall xCALL = {false};
 
+
+	thread_local bool g_poison_call_clobbers_scope = false;
+
+	// Debug aid (PCSX2_POISON_CALL_CLOBBERS=1, AVX-512 hosts): after every JIT -> C fast call emitted by
+	// the EE / microVU recompilers, overwrite the registers the ABI lets the callee clobber but that
+	// SSE4-built code never touches (XMM16-31 and k1-k7) with all-ones. Generated code that wrongly
+	// expects them to survive a call then fails everywhere, not only when the C code happens to be built
+	// with AVX-512. The poison lives in one out-of-line stub so call sites only grow by 13 bytes (short
+	// jumps that skip a call, e.g. in recVTLB, stay in range). r11 is call-clobbered.
+	alignas(4096) static u8 s_poison_stub[4096];
+
+	static const u8* GetPoisonStub()
+	{
+		static const u8* stub = [] {
+			HostSys::MemProtect(s_poison_stub, sizeof(s_poison_stub), PageAccess_Any());
+			u8* const saved_ptr = x86Ptr;
+			u8* const saved_text = xGetTextPtr();
+			xSetTextPtr(nullptr);
+			xSetPtr(s_poison_stub);
+			for (int i = 16; i < static_cast<int>(iREGCNT_XMM_EVEX); i++)
+				xVPTERNLOGD(xRegisterSSE(i), xRegisterSSE(i), xRegisterSSE(i), 0xff);
+			xMOV(r11d, 0xffff);
+			for (int i = 1; i < 8; i++)
+				xKMOVW(xRegisterK(i), r11d);
+			xRET();
+			xSetPtr(saved_ptr);
+			xSetTextPtr(saved_text);
+			return static_cast<const u8*>(s_poison_stub);
+		}();
+		return stub;
+	}
+
+	static void EmitPoisonCallClobbers()
+	{
+		static const bool enabled = [] {
+			const char* env = std::getenv("PCSX2_POISON_CALL_CLOBBERS");
+			return env && env[0] != '0' && env[0] != 0;
+		}();
+		if (!enabled || !g_poison_call_clobbers_scope || !avx512.HasCore())
+			return;
+		xMOV64(r11, reinterpret_cast<uptr>(GetPoisonStub()));
+		xCALL(r11);
+	}
 
 	template <typename Reg1, typename Reg2>
 	void prepareRegsForFastcall(const Reg1& a1, const Reg2& a2)
@@ -79,6 +126,7 @@ namespace x86Emitter
 			xLEA(rax, ptr64[f]);
 			xCALL(rax);
 		}
+		EmitPoisonCallClobbers();
 	}
 
 	void xImpl_FastCall::operator()(const void* f, const xRegisterLong& a1, const xRegisterLong& a2) const
@@ -94,6 +142,7 @@ namespace x86Emitter
 			xLEA(rax, ptr64[f]);
 			xCALL(rax);
 		}
+		EmitPoisonCallClobbers();
 	}
 
 	void xImpl_FastCall::operator()(const void* f, u32 a1, const xRegisterLong& a2) const
@@ -139,6 +188,7 @@ namespace x86Emitter
 	{
 		prepareRegsForFastcall(a1, a2);
 		xCALL(f);
+		EmitPoisonCallClobbers();
 	}
 
 	const xImpl_FastCall xFastCall = {};
@@ -246,7 +296,9 @@ namespace x86Emitter
 		sptr displacement = (sptr)xGetPtr() - (sptr)BasePtr;
 		if (opsize == 1)
 		{
-			pxAssertMsg(is_s8(displacement), "Emitter Error: Invalid short jump displacement.");
+			// Checked in Release too (JIT time only): an out-of-range s8 would silently jump elsewhere,
+			// e.g. after longer EVEX encodings grow the code a short jump skips over.
+			pxAssertRel(is_s8(displacement), "Emitter Error: Invalid short jump displacement.");
 			BasePtr[-1] = (s8)displacement;
 		}
 		else

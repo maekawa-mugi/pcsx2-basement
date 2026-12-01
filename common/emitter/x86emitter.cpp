@@ -640,7 +640,9 @@ const xRegister32
 
 	__emitinline static void AssertVEXOperand(const xRegisterBase& reg)
 	{
-		pxAssert(!reg.IsEVEXHigh());
+		// Checked in Release too: VEX can only encode XMM0-15, so XMM16-31 would silently become
+		// XMM0-15. This runs once per emitted instruction while recompiling, not in generated code.
+		pxAssertRel(!reg.IsEVEXHigh(), "VEX encoding cannot address XMM16-31; use an EVEX form");
 	}
 
 	__emitinline static void AssertVEXOperand(const xIndirectVoid&)
@@ -652,7 +654,7 @@ const xRegister32
 	{
 		AssertVEXOperand(dst);
 		AssertVEXOperand(src2);
-		pxAssert(src1 < 16);
+		pxAssertRel(src1 < 16, "VEX vvvv cannot address XMM16-31; use an EVEX form");
 
 		u8 m = static_cast<u8>(info.map);
 		u8 p = static_cast<u8>(info.prefix);
