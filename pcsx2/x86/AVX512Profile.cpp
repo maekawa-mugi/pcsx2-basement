@@ -220,7 +220,9 @@ namespace AVX512Profile
 			"ee_code_check_vector_words", "ee_code_check_arena_full", "spu_adpcm_cache_hits",
 			"spu_adpcm_decodes_filter0", "spu_adpcm_decodes_other", "vu_mul_big_partner_zero",
 			"vu_mul_big_partner_below_half", "vu_mul_big_partner_half", "vu_mul_big_partner_one",
-			"vu_mul_big_partner_two_up", "vu_mul_big_both", "vu_mul_big_none"};
+			"vu_mul_big_partner_two_up", "vu_mul_big_both", "vu_mul_big_none",
+			"vu_madd_product_big_acc_far", "vu_madd_product_big_acc_near", "vu_madd_product_overflow",
+			"vu_madd_product_underflow", "vu_madd_product_other", "vu_madd_product_sum254", "vu_madd_product_zero_input", "vu_madd_product_host_tiny", "vu_madd_product_host_huge", "vu_madd_packed_fail_acc_overflow", "vu_madd_packed_fail_input", "vu_madd_packed_fail_product", "vu_madd_packed_fail_corrected", "vu_madd_packed_fail_exponent_difference", "vu_madd_packed_fail_result"};
 		if (std::FILE* fp = OpenOutput("softfloat.csv"))
 		{
 			std::fprintf(fp, "counter,count\n");

@@ -74,6 +74,81 @@ static void mVUemitSoftMulBigInputHistogram(microVU& mVU, int source_offset, int
 	}
 }
 
+// Profile only: classify each active lane of a MADD/MSUB whose register-path product failed
+// (see AVX512Profile::VuMaddProductBigAccFar..Other). Clobbers eax, ecx, edx, r10, r11, EFLAGS.
+static void mVUemitSoftMaddProductFailureHistogram(microVU& mVU, const xmm& source, const xmm& operand,
+	const xmm& accumulator, const xmm& failed, const xmm& product)
+{
+	using namespace AVX512Profile;
+	for (int lane = 0; lane < 4; lane++)
+	{
+		xPEXTR.D(eax, failed, lane);
+		xTEST(eax, eax);
+		xForwardJZ32 lane_ok;
+		// Host product class, counted separately for the "other" bucket below.
+		xPEXTR.D(eax, product, lane);
+		xAND(eax, 0x7fffffff);
+		xMOV64(r11, reinterpret_cast<uptr>(SoftCounterPtr(VuMaddProductHostTiny)));
+		xCMP(eax, 0x800000);
+		xForwardJAE8 not_tiny;
+		xADD(ptr64[r11], 1);
+		not_tiny.SetTarget();
+		xCMP(eax, 0x7f7ffffe);
+		xForwardJBE8 not_huge;
+		xADD(ptr64[r11 + 8], 1);
+		not_huge.SetTarget();
+		xPEXTR.D(eax, source, lane);
+		xSHR(eax, 23);
+		xAND(eax, 0xff);
+		xPEXTR.D(edx, operand, lane);
+		xSHR(edx, 23);
+		xAND(edx, 0xff);
+		xPEXTR.D(r10d, accumulator, lane);
+		xSHR(r10d, 23);
+		xAND(r10d, 0xff);
+		xMOV(ecx, VuMaddProductZeroInput - VuMaddProductBigAccFar);
+		xTEST(eax, eax);
+		xForwardJZ8 source_zero;
+		xTEST(edx, edx);
+		xForwardJZ8 operand_zero;
+		xCMP(eax, 255);
+		xForwardJE8 source_big;
+		xCMP(edx, 255);
+		xForwardJE8 operand_big;
+		// Neither input is E=255: classify by the unnormalized product exponent.
+		xLEA(eax, ptr[rax + rdx - 127]);
+		xMOV(ecx, VuMaddProductUnderflow - VuMaddProductBigAccFar);
+		xCMP(eax, 1);
+		xForwardJL8 normal_done_low;
+		xMOV(ecx, VuMaddProductOverflow - VuMaddProductBigAccFar);
+		xCMP(eax, 255);
+		xForwardJGE8 normal_done_high;
+		xMOV(ecx, VuMaddProductSum254 - VuMaddProductBigAccFar);
+		xCMP(eax, 254);
+		xForwardJE8 normal_done_254;
+		xMOV(ecx, VuMaddProductOther - VuMaddProductBigAccFar);
+		xForwardJump8 normal_done;
+		source_big.SetTarget();
+		operand_big.SetTarget();
+		xLEA(eax, ptr[rax + rdx - 127]);
+		xSUB(eax, r10d);
+		xMOV(ecx, VuMaddProductBigAccNear - VuMaddProductBigAccFar);
+		xCMP(eax, 24);
+		xForwardJLE8 big_done;
+		xMOV(ecx, 0);
+		big_done.SetTarget();
+		normal_done.SetTarget();
+		normal_done_254.SetTarget();
+		normal_done_low.SetTarget();
+		normal_done_high.SetTarget();
+		source_zero.SetTarget();
+		operand_zero.SetTarget();
+		xMOV64(r11, reinterpret_cast<uptr>(SoftCounterPtr(VuMaddProductBigAccFar)));
+		xADD(ptr64[xAddressVoid(r11, rcx, 8)], 1);
+		lane_ok.SetTarget();
+	}
+}
+
 // Binds fallback edges. While profiling, each edge first counts its reason and
 // then rejoins; otherwise the edges bind to the same place as before.
 class mVUSoftFailureJoin
@@ -2630,12 +2705,15 @@ static void mVUGenerateSoftMaddPackedKernels(microVU& mVU)
 		xMOV(eax, 1);
 		xForwardJump32 kernel_finished;
 
-		fail_acc_overflow.SetTarget();
-		fail_input_domain.SetTarget();
-		fail_product_domain.SetTarget();
-		fail_corrected_product_domain.SetTarget();
-		fail_exponent_difference.SetTarget();
-		fail_result_domain.SetTarget();
+		{
+			mVUSoftFailureJoin failures;
+			failures.Bind(fail_acc_overflow, AVX512Profile::VuMaddPackedFailAccOverflow);
+			failures.Bind(fail_input_domain, AVX512Profile::VuMaddPackedFailInput);
+			failures.Bind(fail_product_domain, AVX512Profile::VuMaddPackedFailProduct);
+			failures.Bind(fail_corrected_product_domain, AVX512Profile::VuMaddPackedFailCorrected);
+			failures.Bind(fail_exponent_difference, AVX512Profile::VuMaddPackedFailExponentDifference);
+			failures.Bind(fail_result_domain, AVX512Profile::VuMaddPackedFailResult);
+		}
 		xXOR(eax, eax);
 		kernel_finished.SetTarget();
 		for (int reg = 0; reg < 5; reg++)
@@ -3968,8 +4046,15 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		}
 		else
 		{
-			xMOVAPS(native_product, source);
-			xMOVAPS(native_invalid, ptr128[s_vu_soft_zero]);
+			// Times VF0.w = 1.0 the product is the source. Mark PS2 zeros (E=0) in it as zero
+			// products like the general path does, and keep the 1.0 blended into inactive lanes:
+			// treating either as out of range sent most MADDw/MSUBw to the exact kernel.
+			// Needs proper testing in games (harness: inline_tests fast vs exact, Ft=VF0).
+			if (_X_Y_Z_W == 0xf)
+				xMOVAPS(native_product, source);
+			xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
+			xMOVAPS(native_invalid, ptr128[s_vu_soft_hidden_bit]);
+			xPCMP.GTD(native_invalid, native_work);
 			xMOVAPS(ptr128[rsp + register_input_zero], native_invalid);
 		}
 		xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
@@ -4150,15 +4235,26 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		mVUemitSoftProfileCount(AVX512Profile::VuMaddRegisterDone);
 		register_common_finished.emplace();
 
+		std::optional<xForwardJump32> product_histogram_join;
+		if (AVX512Profile::Enabled())
+		{
+			register_product_failed.SetTarget();
+			mVUemitSoftProfileCount(AVX512Profile::VuMaddFailProduct);
+			mVUemitSoftMaddProductFailureHistogram(mVU, source, native_operand, accumulator, native_power, native_product);
+			product_histogram_join.emplace();
+		}
 		{
 			mVUSoftFailureJoin failures;
 			failures.Bind(register_acc_overflow_failed, AVX512Profile::VuMaddFailAccOverflow);
 			failures.Bind(register_input_failed, AVX512Profile::VuMaddFailInput);
-			failures.Bind(register_product_failed, AVX512Profile::VuMaddFailProduct);
+			if (!AVX512Profile::Enabled())
+				failures.Bind(register_product_failed, AVX512Profile::VuMaddFailProduct);
 			failures.Bind(register_corrected_product_failed, AVX512Profile::VuMaddFailCorrected);
 			failures.Bind(register_acc_input_failed, AVX512Profile::VuMaddFailAccInput);
 			failures.Bind(register_result_failed, AVX512Profile::VuMaddFailResult);
 		}
+		if (product_histogram_join.has_value())
+			product_histogram_join->SetTarget();
 		if (switch_native_mxcsr)
 			xLDMXCSR(ptr32[mVU.index == 0 ? &EmuConfig.Cpu.VU0FPCR.bitmask : &EmuConfig.Cpu.VU1FPCR.bitmask]);
 		mVUemitUpperSoftStackFree(register_stack_size);

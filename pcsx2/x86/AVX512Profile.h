@@ -59,6 +59,23 @@ namespace AVX512Profile
 		VuMulBigPartnerTwoUp, // other input E=128..254
 		VuMulBigBoth, // both inputs E=255
 		VuMulBigNone, // active lane without E=255 (another lane failed)
+		// Lanes of MADD/MSUB register-path product failures. Keep contiguous and in this order.
+		VuMaddProductBigAccFar, // an input has E=255; product exponent exceeds ACC's by more than 24
+		VuMaddProductBigAccNear, // an input has E=255; ACC within 24 exponent steps of the product
+		VuMaddProductOverflow, // no E=255 input; Ea+Eb-127 >= 255
+		VuMaddProductUnderflow, // no E=255 input; Ea+Eb-127 < 1
+		VuMaddProductOther, // no E=255 input; 1 <= Ea+Eb-127 <= 253
+		VuMaddProductSum254, // no E=255 input; Ea+Eb-127 == 254 (E=255 after a mantissa carry)
+		VuMaddProductZeroInput, // an input has E=0
+		VuMaddProductHostTiny, // (in Other) host product below the hidden bit
+		VuMaddProductHostHuge, // (in Other) host product above max_safe
+		// softMaddPacked (scalar MADD/MSUB helper) failure reasons.
+		VuMaddPackedFailAccOverflow,
+		VuMaddPackedFailInput, // an active input has E=0 or E=255
+		VuMaddPackedFailProduct,
+		VuMaddPackedFailCorrected,
+		VuMaddPackedFailExponentDifference,
+		VuMaddPackedFailResult,
 		SoftCounterCount
 	};
 
