@@ -83,6 +83,9 @@ namespace AVX512Profile
 		VuMaddPackedInOperandBig,
 		VuMaddPackedInAccZero,
 		VuMaddPackedInAccBig,
+		// Register dot-product chains (MULA bc + MADDA bc ... + MADD bc) emitted back to back, by length.
+		VuDotFusion3,
+		VuDotFusion4,
 		SoftCounterCount
 	};
 

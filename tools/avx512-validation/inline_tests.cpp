@@ -169,6 +169,7 @@ namespace UpperSoftInline
 		bool avx512;
 		int reg_base;
 		bool fast = true;
+		bool ft0 = false; // Ft = VF0 (x/y/z = 0, w = 1.0): the times-zero / times-one lowerings
 	};
 
 	using Block = void (*)();
@@ -181,7 +182,7 @@ namespace UpperSoftInline
 		alloc.next = c.reg_base;
 		alloc.allocated = 0;
 		vu.regAlloc = &alloc;
-		const int fs = 1, ft = 2, fd = 3;
+		const int fs = 1, ft = c.ft0 ? 0 : 2, fd = 3;
 		vu.code = (c.xyzw << 21) | (ft << 16) | (fs << 11) | (fd << 6);
 		HarnessInstInfo& info = vu.prog.IRinfo.info[0];
 		info = {};
@@ -325,9 +326,13 @@ namespace UpperSoftInline
 				for (int variant : {0, 1, 2, 3, 6})
 					for (int flags = 0; flags < 4; flags++)
 						for (bool avx : {false, true})
+						for (bool ft0 : {false, true})
 						{
+							if (ft0 && variant < 3)
+								continue;
 							Config c{kind, xyzw, variant, (xyzw & 1) != 0 && variant == 3, (flags & 1) != 0, (flags & 2) != 0, avx,
 								static_cast<int>((xyzw * 3 + variant) % 15)};
+							c.ft0 = ft0;
 							u8* const code_mark = xGetPtr();
 							Block fast = EmitBlock(vu, alloc, c);
 							Block slow = nullptr;
@@ -380,10 +385,11 @@ namespace UpperSoftInline
 										continue;
 									}
 									const u32 a = before.vf[1][lane];
-									const u32 b = variant == 0 ? before.vf[2][lane] :
+									const int ftr = c.ft0 ? 0 : 2;
+									const u32 b = variant == 0 ? before.vf[ftr][lane] :
 									              variant == 1 ? before.vf[33][0] :
 									              variant == 2 ? before.vf[34][0] :
-									                             before.vf[2][variant - 3];
+									                             before.vf[ftr][variant - 3];
 									const PS2Float r = kind == Kind::Mul ? PS2Float(a).Mul(PS2Float(b)) :
 									                   kind == Kind::Add ? PS2Float(a).Add(PS2Float(b)) :
 									                                       PS2Float(a).Sub(PS2Float(b));
@@ -429,12 +435,12 @@ namespace UpperSoftInline
 								{
 									failures++;
 									char key[96];
-									std::snprintf(key, sizeof(key), "%s %s mflag=%d sflag=%d avx512=%d %s", KindName(kind),
+									std::snprintf(key, sizeof(key), "%s%s %s mflag=%d sflag=%d avx512=%d %s", KindName(kind), c.ft0 ? " ft0" : "",
 										(xyzw & (xyzw - 1)) ? "packed" : "scalar", c.mflag, c.sflag, avx, !ok ? "oracle" : "slow-path");
 									if (failure_examples[key]++ != 0)
 										continue;
-									std::printf("FAIL inline %s xyzw=%x variant=%d acc=%d mflag=%d sflag=%d avx512=%d iter=%d oracle=%d slow=%d\n",
-										KindName(kind), xyzw, variant, c.acc, c.mflag, c.sflag, avx, iter, ok, same_as_slow);
+									std::printf("FAIL inline %s ft0=%d xyzw=%x variant=%d acc=%d mflag=%d sflag=%d avx512=%d iter=%d oracle=%d slow=%d\n",
+										KindName(kind), c.ft0, xyzw, variant, c.acc, c.mflag, c.sflag, avx, iter, ok, same_as_slow);
 									for (int lane = 0; lane < 4; lane++)
 										std::printf("  lane%d a=%08x b=%08x old=%08x got=%08x slow=%08x oracle=%08x\n", lane, before.vf[1][lane],
 											before.vf[2][lane], before.vf[dst][lane], actual.vf[dst][lane], reference.vf[dst][lane],

@@ -252,6 +252,54 @@ static void mVUemitUpperStatusFromMacFlags(const MacFlags& mac_flags, const xInd
 	xMOV(status_flags, ecx);
 }
 
+// Index (x86 sign lanes << 4) | x86 zero lanes -> PS2 MAC nibbles (zero low, sign << 4, x = bit 3) and the
+// Z | S << 1 status nibble, so a fast path builds both with one index and two byte loads.
+struct VuSoftMacStatusTable
+{
+	u8 mac[256];
+	u8 status[256];
+	constexpr VuSoftMacStatusTable()
+		: mac()
+		, status()
+	{
+		for (u32 i = 0; i < 256; i++)
+		{
+			const u32 zero = i & 0xf, sign = i >> 4;
+			mac[i] = static_cast<u8>(s_vu_soft_lane_mask[zero] | (s_vu_soft_lane_mask[sign] << 4));
+			status[i] = static_cast<u8>((zero ? 1 : 0) | (sign ? 2 : 0));
+		}
+	}
+};
+alignas(64) static constexpr VuSoftMacStatusTable s_vu_soft_mac_status{};
+
+// eax/edx = x86 lane masks of sign / zero lanes (zero_mask_in_edx false: no zero lanes; all_zero: every
+// lane is zero); lanes = x86 lanes the flags describe. Writes the MAC and/or status nibble to the result
+// and leaves the status nibble in edx when write_status. Uses r11.
+static void mVUemitSoftMacStatusFromLaneMasks(int result_offset, u32 lanes, bool zero_mask_in_edx,
+	bool all_zero, bool write_mac, bool write_status)
+{
+	const auto resultPtr = [result_offset](int offset) {
+		return ptr32[rsp + result_offset + offset];
+	};
+	xSHL(eax, 4);
+	if (all_zero)
+		xOR(eax, 0xf);
+	else if (zero_mask_in_edx)
+		xOR(eax, edx);
+	xAND(eax, lanes | (lanes << 4));
+	xMOV64(r11, reinterpret_cast<uptr>(&s_vu_soft_mac_status));
+	if (write_status)
+	{
+		xMOVZX(edx, ptr8[xAddressVoid(r11, rax, 1, offsetof(VuSoftMacStatusTable, status))]);
+		xMOV(resultPtr(offsetof(VuSoftFmacJitResult, status_flags)), edx);
+	}
+	if (write_mac)
+	{
+		xMOVZX(eax, ptr8[xAddressVoid(r11, rax, 1)]);
+		xMOV(resultPtr(offsetof(VuSoftFmacJitResult, mac_flags)), eax);
+	}
+}
+
 static void mVUemitSoftMFlagWriteback(microVU& mVU, int result_offset)
 {
 	const auto resultPtr = [result_offset](int offset) {
@@ -3329,68 +3377,15 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 
 		if (op.WritesAcc())
 			xAND(ptr32[&mVU.regs().accflag], ~static_cast<u32>(_X_Y_Z_W));
-		if (needs_mac_flags)
+		if (needs_mac_flags || needs_status_flags)
 		{
+			// One table index from the sign and zero lane masks gives both the MAC nibbles and Z/S.
+			// (The old times-VF0.xyz path ORed the zero lanes in x86 order into the PS2-ordered MAC.)
 			xMOVMSKPS(eax, native_product);
-			xAND(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
-			xMOV64(r11, reinterpret_cast<uptr>(s_vu_soft_lane_mask));
-			xMOVZX(eax, ptr8[xAddressVoid(r11, rax, 1)]);
-			xSHL(eax, 4);
-			if (operand_is_vf0_zero)
-			{
-				xOR(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
-			}
-			else if (!operand_is_vf0_one)
-			{
+			if (!operand_is_vf0_zero && !operand_is_vf0_one)
 				xMOVMSKPS(edx, native_invalid);
-				xAND(edx, s_vu_soft_lane_mask[_X_Y_Z_W]);
-				xMOVZX(edx, ptr8[xAddressVoid(r11, rdx, 1)]);
-				xOR(eax, edx);
-			}
-			xMOV(resultPtr(offsetof(VuSoftFmacJitResult, mac_flags)), eax);
-			if (needs_status_flags)
-			{
-				if (!operand_is_vf0_one)
-				{
-					xXOR(edx, edx);
-					xTEST(eax, 0xf);
-					xSETNZ(dl);
-					xTEST(eax, 0xf0);
-					xSETNZ(al);
-					xMOVZX(eax, al);
-					xSHL(eax, 1);
-					xOR(edx, eax);
-				}
-				else
-				{
-					xXOR(edx, edx);
-					xTEST(eax, eax);
-					xSETNZ(dl);
-					xSHL(edx, 1);
-				}
-				xMOV(resultPtr(offsetof(VuSoftFmacJitResult, status_flags)), edx);
-			}
-		}
-		else if (needs_status_flags)
-		{
-			xMOVMSKPS(eax, native_product);
-			xAND(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
-			xXOR(edx, edx);
-			xTEST(eax, eax);
-			xSETNZ(dl);
-			xSHL(edx, 1);
-			if (operand_is_vf0_zero)
-				xOR(edx, 1);
-			else if (!operand_is_vf0_one)
-			{
-				xMOVMSKPS(eax, native_invalid);
-				xAND(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
-				xTEST(eax, eax);
-				xSETNZ(al);
-				xMOVZX(eax, al);
-				xOR(edx, eax);
-			}
-			xMOV(resultPtr(offsetof(VuSoftFmacJitResult, status_flags)), edx);
+			mVUemitSoftMacStatusFromLaneMasks(result_offset, s_vu_soft_lane_mask[_X_Y_Z_W],
+				!operand_is_vf0_zero && !operand_is_vf0_one, operand_is_vf0_zero, needs_mac_flags, needs_status_flags);
 		}
 		mVUemitSoftFlagWriteback(mVU, result_offset, op);
 		mVUemitUpperSoftStackFree(fast_stack_size);
@@ -4229,50 +4224,18 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xPAND(native_invalid, destination, ptr128[s_vu_soft_abs]);
 			xPCMP.EQD(native_invalid, ptr128[s_vu_soft_zero]);
 		}
-		if (needs_mac_flags)
+		if (needs_mac_flags || needs_status_flags)
 		{
-			xMOVMSKPS(ecx, register_flag_value);
-			xAND(ecx, register_flag_lane_mask);
-			xMOV64(r11, reinterpret_cast<uptr>(s_vu_soft_lane_mask));
-			xMOVZX(ecx, ptr8[xAddressVoid(r11, rcx, 1)]);
-			xSHL(ecx, 4);
-			xMOVMSKPS(eax, native_invalid);
-			xAND(eax, register_flag_lane_mask);
-			xMOVZX(eax, ptr8[xAddressVoid(r11, rax, 1)]);
-			xOR(ecx, eax);
-			xMOV(resultPtr(offsetof(VuSoftFmacJitResult, mac_flags)), ecx);
+			// MAC and Z/S from one table index (see mVUemitSoftMacStatusFromLaneMasks).
+			xMOVMSKPS(eax, register_flag_value);
+			xMOVMSKPS(edx, native_invalid);
+			mVUemitSoftMacStatusFromLaneMasks(result_offset, register_flag_lane_mask, true, false,
+				needs_mac_flags, needs_status_flags);
 			if (needs_status_flags)
 			{
-				xXOR(eax, eax);
-				xTEST(ecx, 0xf);
-				xSETNZ(al);
-				xXOR(edx, edx);
-				xTEST(ecx, 0xf0);
-				xSETNZ(dl);
-				xSHL(edx, 1);
-				xOR(eax, edx);
-				xMOV(resultPtr(offsetof(VuSoftFmacJitResult, status_flags)), eax);
-				xOR(eax, resultPtr(offsetof(VuSoftFmacJitResult, mul_stage_status_flags)));
-				xMOV(resultPtr(offsetof(VuSoftFmacJitResult, sticky_status_flags)), eax);
+				xOR(edx, resultPtr(offsetof(VuSoftFmacJitResult, mul_stage_status_flags)));
+				xMOV(resultPtr(offsetof(VuSoftFmacJitResult, sticky_status_flags)), edx);
 			}
-		}
-		else if (needs_status_flags)
-		{
-			xMOVMSKPS(ecx, register_flag_value);
-			xAND(ecx, register_flag_lane_mask);
-			xXOR(eax, eax);
-			xTEST(ecx, ecx);
-			xSETNZ(al);
-			xSHL(eax, 1);
-			xMOVMSKPS(ecx, native_invalid);
-			xAND(ecx, register_flag_lane_mask);
-			xXOR(edx, edx);
-			xTEST(ecx, ecx);
-			xSETNZ(dl);
-			xOR(eax, edx);
-			xMOV(resultPtr(offsetof(VuSoftFmacJitResult, status_flags)), eax);
-			xOR(eax, resultPtr(offsetof(VuSoftFmacJitResult, mul_stage_status_flags)));
-			xMOV(resultPtr(offsetof(VuSoftFmacJitResult, sticky_status_flags)), eax);
 		}
 		if (op.WritesAcc())
 			xAND(ptr32[&mVU.regs().accflag], ~static_cast<u32>(_X_Y_Z_W));
@@ -4753,6 +4716,7 @@ static bool mVUtryStartUpperSoftRegisterDotFusion(microVU& mVU, VuUpperFmacSoftD
 	mVUUpperSoftRegisterDotFusion fusion;
 	if (!mVUfindUpperSoftRegisterDotFusion(mVU, first_pc, first_op, &fusion))
 		return false;
+	mVUemitSoftProfileCount(fusion.length >= 4 ? AVX512Profile::VuDotFusion4 : AVX512Profile::VuDotFusion3);
 
 	for (int index = 0; index < fusion.length; index++)
 	{
