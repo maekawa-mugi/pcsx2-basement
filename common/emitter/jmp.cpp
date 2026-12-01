@@ -18,7 +18,11 @@
 
 #include "common/emitter/internal.h"
 
-#include "common/HostSys.h"
+#ifdef _WIN32
+#include "common/RedtapeWindows.h"
+#else
+#include <sys/mman.h>
+#endif
 
 #include <cstdlib>
 
@@ -55,7 +59,13 @@ namespace x86Emitter
 	static const u8* GetPoisonStub()
 	{
 		static const u8* stub = [] {
-			HostSys::MemProtect(s_poison_stub, sizeof(s_poison_stub), PageAccess_Any());
+			// Platform calls rather than HostSys, which would pull core-only symbols into common users.
+#ifdef _WIN32
+			DWORD old_protect;
+			VirtualProtect(s_poison_stub, sizeof(s_poison_stub), PAGE_EXECUTE_READWRITE, &old_protect);
+#else
+			mprotect(s_poison_stub, sizeof(s_poison_stub), PROT_READ | PROT_WRITE | PROT_EXEC);
+#endif
 			u8* const saved_ptr = x86Ptr;
 			u8* const saved_text = xGetTextPtr();
 			xSetTextPtr(nullptr);

@@ -1,0 +1,234 @@
+// SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
+// SPDX-License-Identifier: GPL-3.0+
+
+// Round-trip check of the hand-written EVEX forms in common/emitter: every emitted instruction is decoded
+// with the vendored Zydis and its register operands, vector length, memory base/displacement and
+// RIP-relative target are compared with what was asked for. Only encodes, so it runs on hosts without
+// AVX-512 too. Covers the classes of bugs seen before (high registers in each operand slot, disp8*N
+// compression, RIP-relative displacement with a trailing imm8).
+
+#include <gtest/gtest.h>
+#include <common/emitter/x86emitter.h>
+#include "Zydis/Zydis.h"
+
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <vector>
+
+using namespace x86Emitter;
+
+namespace
+{
+	alignas(64) u8 s_code[4096];
+	alignas(64) u8 s_target[256];
+
+	struct Decoded
+	{
+		ZydisDecodedInstruction insn;
+		ZydisDecodedOperand all[ZYDIS_MAX_OPERAND_COUNT];
+		// Visible operands in Intel order, without the EVEX writemask.
+		std::vector<const ZydisDecodedOperand*> ops;
+		size_t emitted;
+	};
+
+	bool Decode(const std::function<void()>& emit, Decoded& out)
+	{
+		std::memset(s_code, 0xcc, sizeof(s_code));
+		xSetPtr(s_code);
+		emit();
+		out.emitted = static_cast<size_t>(xGetPtr() - s_code);
+		ZydisDecoder decoder;
+		ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+		if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, s_code, out.emitted, &out.insn, out.all)))
+			return false;
+		out.ops.clear();
+		for (u32 i = 0; i < out.insn.operand_count; i++)
+		{
+			const ZydisDecodedOperand& op = out.all[i];
+			if (op.visibility == ZYDIS_OPERAND_VISIBILITY_HIDDEN || op.encoding == ZYDIS_OPERAND_ENCODING_MASK)
+				continue;
+			out.ops.push_back(&op);
+		}
+		return true;
+	}
+
+	std::string EmittedHex()
+	{
+		std::string out;
+		char buf[4];
+		for (const u8* p = s_code; p < xGetPtr(); p++)
+		{
+			std::snprintf(buf, sizeof(buf), "%02x ", *p);
+			out += buf;
+		}
+		return out;
+	}
+
+	ZydisRegister Vec(int id, int bits)
+	{
+		const ZydisRegister base = bits == 256 ? ZYDIS_REGISTER_YMM0 : ZYDIS_REGISTER_XMM0;
+		return static_cast<ZydisRegister>(base + id);
+	}
+
+	// Checks visible register operand i against `want`.
+	::testing::AssertionResult RegIs(const Decoded& d, int i, ZydisRegister want)
+	{
+		if (i >= static_cast<int>(d.ops.size()) || d.ops[i]->type != ZYDIS_OPERAND_TYPE_REGISTER)
+			return ::testing::AssertionFailure() << "operand " << i << " is not a register";
+		if (d.ops[i]->reg.value != want)
+			return ::testing::AssertionFailure() << "operand " << i << " is " << ZydisRegisterGetString(d.ops[i]->reg.value)
+			                                     << ", want " << ZydisRegisterGetString(want);
+		return ::testing::AssertionSuccess();
+	}
+
+	struct ThreeReg
+	{
+		const char* name;
+		std::function<void(int, int, int)> emit;
+		int dst_bits, src1_bits, src2_bits;
+		int regs = 32; // VEX-only helpers (AVX2 forms) can only take XMM0-15
+	};
+} // namespace
+
+TEST(EVEXZydis, ThreeRegisterFormsAllRegisterIds)
+{
+	const std::vector<ThreeReg> forms = {
+		{"VPTERNLOGD", [](int d, int a, int b) { xVPTERNLOGD(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b), 0x96); }, 128, 128, 128},
+		{"VPTERNLOGQ", [](int d, int a, int b) { xVPTERNLOGQ(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b), 0x96); }, 128, 128, 128},
+		{"VPBLENDMD", [](int d, int a, int b) { xVPBLENDMD(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b), k1); }, 128, 128, 128},
+		{"VPSLLVD", [](int d, int a, int b) { xVPSLLVD(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 128, 128, 128, 16},
+		{"VPSRLVD", [](int d, int a, int b) { xVPSRLVD(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 128, 128, 128, 16},
+		{"VPSRAVD", [](int d, int a, int b) { xVPSRAVD(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 128, 128, 128, 16},
+		{"VPMULTISHIFTQB", [](int d, int a, int b) { xVPMULTISHIFTQB(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 128, 128, 128},
+		{"VPERMI2B", [](int d, int a, int b) { xVPERMI2B(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 128, 128, 128},
+		{"VPXORD", [](int d, int a, int b) { xVPXORD(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 128, 128, 128},
+		{"VPADDD", [](int d, int a, int b) { xVPADDD(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 128, 128, 128},
+		{"VSQRTSS", [](int d, int a, int b) { xVSQRTSS(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 128, 128, 128},
+		{"VINSERTPS", [](int d, int a, int b) { xVINSERTPS(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b), 0x10); }, 128, 128, 128},
+		{"VPMULLDY", [](int d, int a, int b) { xVPMULLDY(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 256, 256, 256},
+		{"VPSUBDY", [](int d, int a, int b) { xVPSUBDY(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 256, 256, 256},
+		{"VPADDQY", [](int d, int a, int b) { xVPADDQY(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 256, 256, 256},
+		{"VPSUBQY", [](int d, int a, int b) { xVPSUBQY(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 256, 256, 256},
+	};
+	for (const ThreeReg& form : forms)
+	{
+		int failures = 0;
+		for (int d = 0; d < form.regs && failures < 4; d++)
+			for (int a = 0; a < form.regs && failures < 4; a++)
+				for (int b = 0; b < form.regs && failures < 4; b++)
+				{
+					Decoded dec;
+					if (!Decode([&] { form.emit(d, a, b); }, dec))
+					{
+						ADD_FAILURE() << form.name << " " << d << "," << a << "," << b << ": does not decode";
+						failures++;
+						continue;
+					}
+					const auto r0 = RegIs(dec, 0, Vec(d, form.dst_bits));
+					const auto r1 = RegIs(dec, 1, Vec(a, form.src1_bits));
+					const auto r2 = RegIs(dec, 2, Vec(b, form.src2_bits));
+					if (dec.insn.length != dec.emitted || !r0 || !r1 || !r2)
+					{
+						ADD_FAILURE() << form.name << " d=" << d << " a=" << a << " b=" << b << " length " << int(dec.insn.length)
+						              << "/" << dec.emitted << " " << r0.message() << " " << r1.message() << " " << r2.message();
+						failures++;
+					}
+				}
+	}
+}
+
+TEST(EVEXZydis, MaskDestinationForms)
+{
+	for (int k = 1; k < 8; k++)
+		for (int a = 0; a < 32; a++)
+			for (int b = 0; b < 32; b++)
+			{
+				Decoded dec;
+				ASSERT_TRUE(Decode([&] { xVPCMPD(xRegisterK(k), xRegisterSSE(a), xRegisterSSE(b), 6); }, dec));
+				ASSERT_EQ(dec.insn.length, dec.emitted);
+				ASSERT_TRUE(RegIs(dec, 0, static_cast<ZydisRegister>(ZYDIS_REGISTER_K0 + k)));
+				ASSERT_TRUE(RegIs(dec, 1, Vec(a, 128)));
+				ASSERT_TRUE(RegIs(dec, 2, Vec(b, 128))) << "VPCMPD k" << k << " " << a << " " << b;
+				ASSERT_TRUE(Decode([&] { xVPTESTMD(xRegisterK(k), xRegisterSSE(a), xRegisterSSE(b)); }, dec));
+				ASSERT_EQ(dec.insn.length, dec.emitted);
+				ASSERT_TRUE(RegIs(dec, 0, static_cast<ZydisRegister>(ZYDIS_REGISTER_K0 + k)));
+				ASSERT_TRUE(RegIs(dec, 1, Vec(a, 128)));
+				ASSERT_TRUE(RegIs(dec, 2, Vec(b, 128))) << "VPTESTMD k" << k << " " << a << " " << b;
+			}
+}
+
+// Memory operands: base + displacement around the disp8*16 boundaries, and RIP-relative absolute addresses
+// with and without a trailing immediate (extraRIPOffset).
+TEST(EVEXZydis, MemoryForms)
+{
+	static const s32 disps[] = {0, 16, 32, 64, -64, 1008, 1024, 2032, 2048, -2048, -2064, 8, 24, 4096, 0x12340, -0x12340};
+	static const int bases[] = {0 /*rax*/, 3 /*rbx*/, 5 /*rbp*/, 12 /*r12*/, 13 /*r13*/};
+	for (int base : bases)
+		for (s32 disp : disps)
+			for (int reg : {0, 7, 16, 31})
+			{
+				const xAddressReg b(base);
+				Decoded dec;
+				ASSERT_TRUE(Decode([&] { xVPTERNLOGD(xRegisterSSE(reg), xRegisterSSE(reg ^ 1), ptr128[b + disp], 0xe8); }, dec))
+					<< "VPTERNLOGD base " << base << " disp " << disp << " reg " << reg << ": " << EmittedHex();
+				ASSERT_EQ(dec.insn.length, dec.emitted);
+				ASSERT_EQ(dec.ops[2]->type, ZYDIS_OPERAND_TYPE_MEMORY);
+				EXPECT_EQ(dec.ops[2]->mem.base, static_cast<ZydisRegister>(ZYDIS_REGISTER_RAX + base));
+				EXPECT_EQ(dec.ops[2]->mem.disp.value, disp) << "VPTERNLOGD base " << base << " disp " << disp;
+				ASSERT_TRUE(Decode([&] { xVPCMPD(k2, xRegisterSSE(reg), ptr128[b + disp], 1); }, dec));
+				ASSERT_EQ(dec.insn.length, dec.emitted);
+				EXPECT_EQ(dec.ops[2]->mem.disp.value, disp) << "VPCMPD base " << base << " disp " << disp;
+				ASSERT_TRUE(Decode([&] { xVMOVDQA32(xRegisterSSE(reg), ptr128[b + disp]); }, dec));
+				EXPECT_EQ(dec.ops[1]->mem.disp.value, disp) << "VMOVDQA32 load base " << base << " disp " << disp;
+				ASSERT_TRUE(Decode([&] { xVMOVDQA32(ptr128[b + disp], xRegisterSSE(reg)); }, dec));
+				EXPECT_EQ(dec.ops[0]->mem.disp.value, disp) << "VMOVDQA32 store base " << base << " disp " << disp;
+			}
+
+	// RIP-relative: the decoded absolute address must be the requested one, imm8 or not.
+	for (int offset = 0; offset < 128; offset += 16)
+		for (int reg : {0, 16, 31})
+		{
+			const uptr target = reinterpret_cast<uptr>(s_target) + offset;
+			const auto check = [&](const char* name, const std::function<void()>& emit, int mem_index) {
+				Decoded dec;
+				ASSERT_TRUE(Decode(emit, dec)) << name << ": " << EmittedHex();
+				ASSERT_EQ(dec.insn.length, dec.emitted) << name;
+				ZyanU64 absolute = 0;
+				ASSERT_TRUE(ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&dec.insn, dec.ops[mem_index],
+					reinterpret_cast<ZyanU64>(s_code), &absolute))) << name;
+				EXPECT_EQ(absolute, target) << name << " offset " << offset << " reg " << reg;
+			};
+			check("VPTERNLOGD rip", [&] { xVPTERNLOGD(xRegisterSSE(reg), xRegisterSSE(reg ^ 1), ptr128[(void*)target], 0x6c); }, 2);
+			check("VPCMPD rip", [&] { xVPCMPD(k1, xRegisterSSE(reg), ptr128[(void*)target], 6); }, 2);
+			check("VPTESTMD rip", [&] { xVPTESTMD(k3, xRegisterSSE(reg), ptr128[(void*)target]); }, 2);
+			check("VMOVDQA32 rip", [&] { xVMOVDQA32(xRegisterSSE(reg), ptr128[(void*)target]); }, 1);
+			check("VPTERNLOGDY rip", [&] { xVPTERNLOGDY(xRegisterSSE(reg), xRegisterSSE(reg ^ 1), ptr[(void*)target], 0xf8); }, 2);
+		}
+}
+
+// The same base/displacement checks for the legacy and VEX encoders (shared ModRM/SIB code): lone [r12]
+// needs a SIB and [r13]/[rbp] need an explicit +0, like [rsp]/[rbp].
+TEST(EVEXZydis, LegacyAndVEXBaseRegisters)
+{
+	static const s32 disps[] = {0, 8, -8, 512, 0x12340};
+	const bool saved_avx = use_avx;
+	for (const int base : {4 /*rsp*/, 5 /*rbp*/, 12 /*r12*/, 13 /*r13*/, 0 /*rax*/})
+		for (const s32 disp : disps)
+			for (const bool avx : {false, true})
+			{
+				use_avx = avx;
+				const xAddressReg b(base);
+				Decoded dec;
+				ASSERT_TRUE(Decode([&] { xMOV(eax, ptr32[b + disp]); }, dec)) << "MOV base " << base << ": " << EmittedHex();
+				ASSERT_EQ(dec.insn.length, dec.emitted) << "MOV base " << base << ": " << EmittedHex();
+				EXPECT_EQ(dec.ops[1]->mem.base, static_cast<ZydisRegister>(ZYDIS_REGISTER_RAX + base)) << "MOV base " << base << " disp " << disp << ": " << EmittedHex();
+				EXPECT_EQ(dec.ops[1]->mem.disp.value, disp) << "MOV base " << base << " disp " << disp << ": " << EmittedHex();
+				ASSERT_TRUE(Decode([&] { xMOVAPS(xmm9, ptr128[b + disp]); }, dec)) << "MOVAPS base " << base << ": " << EmittedHex();
+				ASSERT_EQ(dec.insn.length, dec.emitted) << "MOVAPS avx " << avx << " base " << base << ": " << EmittedHex();
+				EXPECT_EQ(dec.ops[1]->mem.base, static_cast<ZydisRegister>(ZYDIS_REGISTER_RAX + base)) << "MOVAPS avx " << avx << " base " << base << " disp " << disp << ": " << EmittedHex();
+				EXPECT_EQ(dec.ops[1]->mem.disp.value, disp) << "MOVAPS avx " << avx << " base " << base << " disp " << disp << ": " << EmittedHex();
+			}
+	use_avx = saved_avx;
+}

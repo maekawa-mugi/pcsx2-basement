@@ -396,10 +396,19 @@ const xRegister32
 			}
 			else
 			{
-				if (info.Index == rbp && displacement_size == 0)
-					displacement_size = 1; // forces [ebp] to be encoded as [ebp+0]!
+				// [rbp] and [r13] (rm = 101) must be encoded as [reg+0]; mod 00 would mean RIP-relative.
+				if ((info.Index.Id & 7) == 5 && displacement_size == 0)
+					displacement_size = 1;
 
-				ModRM(displacement_size, regfield, info.Index.Id & 7);
+				if ((info.Index.Id & 7) == 4)
+				{
+					// A lone [r12] (rm = 100) needs a SIB with no index; rsp is reduced to the
+					// Base/SIB form before this point, r12 is not (IsStackPointer checks Id 4).
+					ModRM(displacement_size, regfield, ModRm_UseSib);
+					SibSB(0, 4, 4);
+				}
+				else
+					ModRM(displacement_size, regfield, info.Index.Id & 7);
 			}
 		}
 		else
@@ -419,8 +428,8 @@ const xRegister32
 			}
 			else
 			{
-				if (info.Base == rbp && displacement_size == 0)
-					displacement_size = 1; // forces [ebp] to be encoded as [ebp+0]!
+				if ((info.Base.Id & 7) == 5 && displacement_size == 0)
+					displacement_size = 1; // forces [rbp]/[r13] base to be encoded as [reg+0]
 
 				ModRM(displacement_size, regfield, ModRm_UseSib);
 				SibSB(info.Scale, info.Index.Id & 7, info.Base.Id & 7);
@@ -747,12 +756,19 @@ const xRegister32
 				return;
 			}
 
-			if (info.Index == rbp && displacement_size == 0)
+			if ((info.Index.Id & 7) == 5 && displacement_size == 0)
 			{
 				displacement_size = 1;
 				encoded_displacement = 0;
 			}
-			ModRM(displacement_size, regfield, info.Index.Id & 7);
+			if ((info.Index.Id & 7) == 4)
+			{
+				// Lone [r12]: SIB with no index (see EmitSibMagic).
+				ModRM(displacement_size, regfield, ModRm_UseSib);
+				SibSB(0, 4, 4);
+			}
+			else
+				ModRM(displacement_size, regfield, info.Index.Id & 7);
 		}
 		else if (info.Base.IsEmpty())
 		{
@@ -763,7 +779,7 @@ const xRegister32
 		}
 		else
 		{
-			if (info.Base == rbp && displacement_size == 0)
+			if ((info.Base.Id & 7) == 5 && displacement_size == 0)
 			{
 				displacement_size = 1;
 				encoded_displacement = 0;

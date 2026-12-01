@@ -11,7 +11,9 @@ if(ARCH_X86)
 		x86emitter/codegen_tests.cpp
 		x86emitter/codegen_tests.h
 		x86emitter/codegen_tests_main.cpp
+		x86emitter/evex_zydis_tests.cpp
 	)
+	target_link_libraries(common_test PRIVATE zydis)
 endif()
 
 target_link_libraries(common_test PRIVATE
