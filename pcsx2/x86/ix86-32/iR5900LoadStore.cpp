@@ -97,6 +97,24 @@ static void recLoadQuad(u32 bits, bool sign)
 
 //////////////////////////////////////////////////////////////////////////////////////////
 //
+// arg = Rs + imm (32-bit, wrapping). When Rs already lives in a host GPR and imm != 0, one LEA
+// replaces the move + add (EE01; needs proper testing in games). Otherwise as before.
+static void recEmitRsPlusImm(const xRegister32& dst)
+{
+	if (_Rs_ != 0 && _Imm_ != 0 && !GPR_IS_CONST1(_Rs_))
+	{
+		const int rs = _checkX86reg(X86TYPE_GPR, _Rs_, MODE_READ);
+		if (rs >= 0 && rs != dst.GetId())
+		{
+			xLEA(dst, ptr[xAddressReg(rs) + static_cast<s32>(_Imm_)]);
+			return;
+		}
+	}
+	_eeMoveGPRtoR(dst, _Rs_);
+	if (_Imm_ != 0)
+		xADD(dst, _Imm_);
+}
+
 static void recLoad(u32 bits, bool sign)
 {
 	pxAssume(bits <= 64);
@@ -123,9 +141,7 @@ static void recLoad(u32 bits, bool sign)
 	{
 		// Load arg1 with the source memory address that we're reading from.
 		_freeX86reg(arg1regd);
-		_eeMoveGPRtoR(arg1regd, _Rs_);
-		if (_Imm_ != 0)
-			xADD(arg1regd, _Imm_);
+		recEmitRsPlusImm(arg1regd);
 
 		x86reg = vtlb_DynGenReadNonQuad(bits, sign, false, arg1regd.GetId(), alloc_cb);
 	}
@@ -154,9 +170,7 @@ static void recLoadDiscardAligned64()
 	}
 	else
 	{
-		_eeMoveGPRtoR(arg1regd, _Rs_);
-		if (_Imm_ != 0)
-			xADD(arg1regd, _Imm_);
+		recEmitRsPlusImm(arg1regd);
 		xAND(arg1regd, ~0x07);
 		vtlb_DynGenReadNonQuad(64, false, false, arg1regd.GetId(), RETURN_READ_IN_RAX);
 	}
@@ -202,9 +216,7 @@ static void recStore(u32 bits)
 		if (_Rs_ != 0)
 		{
 			// TODO(Stenzek): Preload Rs when it's live. Turn into LEA.
-			_eeMoveGPRtoR(arg1regd, _Rs_);
-			if (_Imm_ != 0)
-				xADD(arg1regd, _Imm_);
+			recEmitRsPlusImm(arg1regd);
 		}
 		else
 		{
@@ -241,9 +253,7 @@ static void recFullTLBMergeStore(u32 bits, bool left)
 	}
 
 	_freeX86reg(arg1regd);
-	_eeMoveGPRtoR(arg1regd, _Rs_);
-	if (_Imm_ != 0)
-		xADD(arg1regd, _Imm_);
+	recEmitRsPlusImm(arg1regd);
 	vtlb_DynGenFullTLBMergeWrite(bits, left, arg1regd.GetId(), value_reg);
 
 	if (value_temp >= 0)
@@ -336,9 +346,7 @@ void recLWL()
 
 	const xRegister32 temp(_allocX86reg(X86TYPE_TEMP, 0, MODE_CALLEESAVED));
 
-	_eeMoveGPRtoR(arg1regd, _Rs_);
-	if (_Imm_ != 0)
-		xADD(arg1regd, _Imm_);
+	recEmitRsPlusImm(arg1regd);
 
 	// calleeSavedReg1 = bit offset in word
 	xMOV(temp, arg1regd);
@@ -397,9 +405,7 @@ void recLWR()
 
 	const xRegister32 temp(_allocX86reg(X86TYPE_TEMP, 0, MODE_CALLEESAVED));
 
-	_eeMoveGPRtoR(arg1regd, _Rs_);
-	if (_Imm_ != 0)
-		xADD(arg1regd, _Imm_);
+	recEmitRsPlusImm(arg1regd);
 
 	// edi = bit offset in word
 	xMOV(temp, arg1regd);
@@ -481,9 +487,7 @@ void recSWL()
 	_freeX86reg(arg1regd);
 	_freeX86reg(arg2regd);
 
-	_eeMoveGPRtoR(arg1regd, _Rs_);
-	if (_Imm_ != 0)
-		xADD(arg1regd, _Imm_);
+	recEmitRsPlusImm(arg1regd);
 
 	// edi = bit offset in word
 	xMOV(temp, arg1regd);
@@ -563,9 +567,7 @@ void recSWR()
 	_freeX86reg(arg1regd);
 	_freeX86reg(arg2regd);
 
-	_eeMoveGPRtoR(arg1regd, _Rs_);
-	if (_Imm_ != 0)
-		xADD(arg1regd, _Imm_);
+	recEmitRsPlusImm(arg1regd);
 
 	// edi = bit offset in word
 	xMOV(temp, arg1regd);
@@ -692,9 +694,7 @@ void recLDL()
 	{
 		// Load ECX with the source memory address that we're reading from.
 		_freeX86reg(arg1regd);
-		_eeMoveGPRtoR(arg1regd, _Rs_);
-		if (_Imm_ != 0)
-			xADD(arg1regd, _Imm_);
+		recEmitRsPlusImm(arg1regd);
 
 		xMOV(temp1, arg1regd);
 		xAND(arg1regd, ~0x07);
@@ -783,9 +783,7 @@ void recLDR()
 	{
 		// Load ECX with the source memory address that we're reading from.
 		_freeX86reg(arg1regd);
-		_eeMoveGPRtoR(arg1regd, _Rs_);
-		if (_Imm_ != 0)
-			xADD(arg1regd, _Imm_);
+		recEmitRsPlusImm(arg1regd);
 
 		xMOV(temp1, arg1regd);
 		xAND(arg1regd, ~0x07);
@@ -905,9 +903,7 @@ void recSDL()
 
 		// Load ECX with the source memory address that we're reading from.
 		_freeX86reg(arg1regd);
-		_eeMoveGPRtoR(arg1regd, _Rs_);
-		if (_Imm_ != 0)
-			xADD(arg1regd, _Imm_);
+		recEmitRsPlusImm(arg1regd);
 
 		_freeX86reg(ecx);
 		_freeX86reg(edx);
@@ -998,9 +994,7 @@ void recSDR()
 			_addNeededX86reg(X86TYPE_GPR, _Rs_);
 
 		// Load ECX with the source memory address that we're reading from.
-		_eeMoveGPRtoR(arg1regd, _Rs_);
-		if (_Imm_ != 0)
-			xADD(arg1regd, _Imm_);
+		recEmitRsPlusImm(arg1regd);
 
 		_freeX86reg(ecx);
 		_freeX86reg(edx);
@@ -1071,9 +1065,7 @@ void recLWC1()
 	else
 	{
 		_freeX86reg(arg1regd);
-		_eeMoveGPRtoR(arg1regd, _Rs_);
-		if (_Imm_ != 0)
-			xADD(arg1regd, _Imm_);
+		recEmitRsPlusImm(arg1regd);
 
 		vtlb_DynGenReadNonQuad(32, false, true, arg1regd.GetId(), alloc_cb);
 	}
@@ -1098,9 +1090,7 @@ void recSWC1()
 	else
 	{
 		_freeX86reg(arg1regd);
-		_eeMoveGPRtoR(arg1regd, _Rs_);
-		if (_Imm_ != 0)
-			xADD(arg1regd, _Imm_);
+		recEmitRsPlusImm(arg1regd);
 
 		vtlb_DynGenWrite(32, true, arg1regd.GetId(), regt);
 	}
