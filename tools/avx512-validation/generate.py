@@ -52,6 +52,8 @@ for name in ["mVUGenerateLowerSrtReciprocalSoftExactKernel", "mVUGenerateLowerDi
              "mVUGenerateLowerRsqrtSoftExactKernel"]:
     output += [function(lower, name)]
 output += ["alignas(16) static const u32 s_pos[4] = {0x7fffffff, 0xffffffff, 0xffffffff, 0xffffffff};\n"]
+# GenerateSoftFloatKernels names its region for perf; the harness has no Perf groups.
+output += ["namespace Perf { struct HarnessGroup { void Register(const void*, size_t, const char*) {} }; inline HarnessGroup ee; }"]
 output += [ee[ee.index("static const void* s_fpuSoftAddSubExact"):ee.index("void GenerateSoftFloatKernels()")]]
 output += [function(ee, "GenerateSoftFloatKernels")]
 Path(sys.argv[1]).write_text("\n".join(output))
