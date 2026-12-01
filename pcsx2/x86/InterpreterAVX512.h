@@ -13,6 +13,8 @@ namespace InterpreterAVX512
 	void PPAC5(void* dst, const void* operand);
 	void UnpackV4(void* dst, const void* source, u32 count, u32 format, bool is_unsigned);
 	void YUVToRGB(const u8* y, const u8* cb, const u8* cr, void* rgba);
+	// YUVToRGB followed by the CSC sign step (RGB ^ 0x80) without thresholds, in one pass.
+	void YUVToRGBSign(const u8* y, const u8* cb, const u8* cr, void* rgba);
 	void CSCThresholdSign(void* rgba, u32 th0, u32 th1, bool sgn);
 	void IPUDither(const void* rgb32, void* rgb16, bool dte);
 	void IPUExpandU8ToU16(const u8* src, u16* dst, u32 bytes);

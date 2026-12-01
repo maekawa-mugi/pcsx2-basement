@@ -1915,9 +1915,17 @@ __fi static void ipu_csc(macroblock_8& mb8, macroblock_rgb32& rgb32, int sgn)
 	if (x86Emitter::avx512.HasCore())
 	{
 		// FMV workloads still need proper testing beyond the exact kernel tests.
+		const bool thresholds = g_ipu_thresh[0] > 0 || g_ipu_thresh[1] > 0;
+		if (sgn && !thresholds)
+		{
+			// Sign only: fold the RGB ^ 0x80 into the conversion's stores (no second 1 KiB pass).
+			InterpreterAVX512::YUVToRGBSign(&decoder.mb8.Y[0][0], &decoder.mb8.Cb[0][0],
+				&decoder.mb8.Cr[0][0], &decoder.rgb32);
+			return;
+		}
 		InterpreterAVX512::YUVToRGB(&decoder.mb8.Y[0][0], &decoder.mb8.Cb[0][0],
 			&decoder.mb8.Cr[0][0], &decoder.rgb32);
-		if (g_ipu_thresh[0] > 0 || g_ipu_thresh[1] > 0 || sgn)
+		if (thresholds || sgn)
 			InterpreterAVX512::CSCThresholdSign(&rgb32, g_ipu_thresh[0], g_ipu_thresh[1], sgn != 0);
 		return;
 	}

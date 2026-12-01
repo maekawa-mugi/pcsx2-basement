@@ -171,7 +171,10 @@ namespace InterpreterAVX512
 		}
 	}
 
-	ICELAKE_TARGET void YUVToRGB(const u8* y, const u8* cb, const u8* cr, void* rgba)
+	// SignRGB folds the IPU CSC sign step (RGB bytes ^ 0x80, alpha kept) into the final stores,
+	// for the common case without thresholds; identical to running CSCThresholdSign(0, 0, true).
+	template <bool SignRGB>
+	ICELAKE_TARGET static void YUVToRGBImpl(const u8* y, const u8* cb, const u8* cr, void* rgba)
 	{
 		auto* output = static_cast<u8*>(rgba);
 		const __m512i duplicate = _mm512_setr_epi32(0x00000000, 0x00010001, 0x00020002, 0x00030003,
@@ -216,9 +219,27 @@ namespace InterpreterAVX512
 			// (16 per output register). Needs proper testing in games.
 			const __m512i rg = _mm512_inserti64x4(_mm512_castsi256_si512(r), g, 1);
 			const __m512i ba = _mm512_inserti64x4(_mm512_castsi256_si512(b), alpha, 1);
-			_mm512_storeu_si512(output + row * 64, _mm512_permutex2var_epi8(rg, pack0, ba));
-			_mm512_storeu_si512(output + (row + 1) * 64, _mm512_permutex2var_epi8(rg, pack1, ba));
+			__m512i out0 = _mm512_permutex2var_epi8(rg, pack0, ba);
+			__m512i out1 = _mm512_permutex2var_epi8(rg, pack1, ba);
+			if constexpr (SignRGB)
+			{
+				const __m512i sign = _mm512_set1_epi32(0x808080);
+				out0 = _mm512_xor_si512(out0, sign);
+				out1 = _mm512_xor_si512(out1, sign);
+			}
+			_mm512_storeu_si512(output + row * 64, out0);
+			_mm512_storeu_si512(output + (row + 1) * 64, out1);
 		}
+	}
+
+	ICELAKE_TARGET void YUVToRGB(const u8* y, const u8* cb, const u8* cr, void* rgba)
+	{
+		YUVToRGBImpl<false>(y, cb, cr, rgba);
+	}
+
+	ICELAKE_TARGET void YUVToRGBSign(const u8* y, const u8* cb, const u8* cr, void* rgba)
+	{
+		YUVToRGBImpl<true>(y, cb, cr, rgba);
 	}
 	// "R, G and B all below th" without building max(R,G,B): per byte, px -| (th - 1) is zero exactly
 	// when px <= th - 1, and the alpha byte is masked out by the test. th is 9 bits, so th == 0 can

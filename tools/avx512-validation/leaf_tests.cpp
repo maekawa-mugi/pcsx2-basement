@@ -247,8 +247,17 @@ int TestInterpreterLeaves()
 			std::puts("FAIL YUV/SSE2");
 			return 1;
 		}
+		// Sign-folded conversion == conversion followed by the sign-only CSC step.
+		alignas(64) u8 signed_pixels[sizeof(pixels)];
+		InterpreterAVX512::YUVToRGBSign(&src.Y[0][0], &src.Cb[0][0], &src.Cr[0][0], signed_pixels);
+		InterpreterAVX512::CSCThresholdSign(&pixels, 0, 0, true);
+		if (std::memcmp(&pixels, signed_pixels, sizeof(pixels)))
+		{
+			std::puts("FAIL YUV sign fold");
+			return 1;
+		}
 	}
-	std::puts("PASS IPU YUV: 10000 macroblocks against production scalar and SSE2");
+	std::puts("PASS IPU YUV: 10000 macroblocks against production scalar and SSE2; sign fold == YUV + CSC sign");
 	{
 		// CSCThresholdSign against the scalar loops of ipu_csc, thresholds 0..511 (edges included), both sgn.
 		alignas(64) u8 input[1024], got[1024], want[1024];
