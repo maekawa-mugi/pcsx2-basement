@@ -106,6 +106,7 @@ TEST(EVEXZydis, ThreeRegisterFormsAllRegisterIds)
 		{"VPXORD", [](int d, int a, int b) { xVPXORD(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 128, 128, 128},
 		{"VPADDD", [](int d, int a, int b) { xVPADDD(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 128, 128, 128},
 		{"VSQRTSS", [](int d, int a, int b) { xVSQRTSS(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 128, 128, 128},
+		{"VADDSS_RZ", [](int d, int a, int b) { xVADDSS_RZ(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 128, 128, 128},
 		{"VINSERTPS", [](int d, int a, int b) { xVINSERTPS(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b), 0x10); }, 128, 128, 128},
 		{"VPMULLDY", [](int d, int a, int b) { xVPMULLDY(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 256, 256, 256},
 		{"VPSUBDY", [](int d, int a, int b) { xVPSUBDY(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 256, 256, 256},
@@ -136,6 +137,20 @@ TEST(EVEXZydis, ThreeRegisterFormsAllRegisterIds)
 						failures++;
 					}
 				}
+	}
+}
+
+TEST(EVEXZydis, StaticRoundingForms)
+{
+	for (int reg = 0; reg < 32; reg++)
+	{
+		Decoded dec;
+		ASSERT_TRUE(Decode([&] { xVADDSS_RZ(xRegisterSSE(reg), xRegisterSSE(reg ^ 0x15), xRegisterSSE(reg ^ 0x0a)); }, dec));
+		EXPECT_EQ(dec.insn.mnemonic, ZYDIS_MNEMONIC_VADDSS) << EmittedHex();
+		EXPECT_EQ(dec.insn.encoding, ZYDIS_INSTRUCTION_ENCODING_EVEX) << EmittedHex();
+		EXPECT_EQ(dec.insn.avx.rounding.mode, ZYDIS_ROUNDING_MODE_RZ) << EmittedHex();
+		EXPECT_TRUE(dec.insn.avx.has_sae) << EmittedHex();
+		EXPECT_EQ(dec.insn.avx.mask.reg, ZYDIS_REGISTER_K0) << EmittedHex();
 	}
 }
 

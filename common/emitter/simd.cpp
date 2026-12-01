@@ -325,8 +325,9 @@ namespace x86Emitter
 	};
 
 	// vl: 0 = 128-bit, 1 = 256-bit (the register ids name the YMM with the same number).
+	// evex_b on these register forms selects static rounding: vl then holds the rounding mode.
 	static void EmitEVEX128(SIMDInstructionInfo info, const xRegisterSSE& dst, const xRegisterSSE& src1,
-		const xRegisterSSE& src2, const xRegisterK& mask, bool zeroing, u8 vl = 0)
+		const xRegisterSSE& src2, const xRegisterK& mask, bool zeroing, u8 vl = 0, bool evex_b = false)
 	{
 		pxAssert(dst.GetOperandSize() == 16 && src1.GetOperandSize() == 16 && src2.GetOperandSize() == 16);
 		pxAssert(dst.GetId() >= 0 && dst.GetId() < static_cast<int>(iREGCNT_XMM_EVEX));
@@ -349,6 +350,7 @@ namespace x86Emitter
 		const u8 p2 =
 			(zeroing ? 0x80 : 0) |
 			(vl << 5) |
+			(evex_b ? 0x10 : 0) |
 			((~src1.GetId() & 0x10) >> 1) |
 			mask.GetId();
 
@@ -780,6 +782,13 @@ namespace x86Emitter
 	void xVPADDD(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2)
 	{
 		EmitEVEX128(SIMDInstructionInfo(0xfe).p66().i(), dst, src1, src2, k0, false);
+	}
+
+	// VADDSS dst, src1, src2 {rz-sae}: round toward zero regardless of MXCSR.RC, no FP exception
+	// flags. MXCSR.FTZ/DAZ still apply.
+	void xVADDSS_RZ(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2)
+	{
+		EmitEVEX128(SIMDInstructionInfo(0x58).pf3(), dst, src1, src2, k0, false, 3, true);
 	}
 
 	static void EmitEVEXShiftDImm(const xRegisterSSE& dst, const xRegisterSSE& src, u8 imm8, u8 extension, bool w = false)

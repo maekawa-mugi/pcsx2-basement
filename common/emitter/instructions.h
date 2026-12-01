@@ -679,6 +679,7 @@ namespace x86Emitter
 	extern void xVPSRADImm(const xRegisterSSE& dst, const xRegisterSSE& src, u8 imm8);
 	extern void xVPXORD(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2);
 	extern void xVPADDD(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2);
+	extern void xVADDSS_RZ(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2);
 	extern void xKMOVD(const xRegisterK& dst, const xRegister32& src);
 	extern void xKMOVD(const xRegister32& dst, const xRegisterK& src);
 	extern void xKMOVW(const xRegisterK& dst, const xRegister32& src);
