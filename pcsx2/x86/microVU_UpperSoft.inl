@@ -2467,8 +2467,7 @@ static void mVUGenerateSoftMaddPackedKernels(microVU& mVU)
 	constexpr int accumulator_values = operand_values + 16;
 	constexpr int product_values = accumulator_values + 16;
 	constexpr int booth_correction = product_values + 16;
-	constexpr int rebias_values = booth_correction + 16;
-	constexpr int booth_lane_mask = rebias_values + 16;
+	constexpr int booth_lane_mask = booth_correction + 16;
 	constexpr int native_lane_mask = booth_lane_mask + 4;
 	constexpr int scratch_end = native_lane_mask + 4;
 	constexpr int stack_size = ((scratch_end + 15) & ~15) + 8;
@@ -2492,27 +2491,9 @@ static void mVUGenerateSoftMaddPackedKernels(microVU& mVU)
 		xMOVAPS(xmm0, ptr128[rax]);
 		xMOVAPS(xmm1, ptr128[rdx]);
 		xMOVAPS(xmm2, ptr128[rcx]);
-		// E=255 is finite on the PS2 but Inf/NaN to the host (almost every scalar MADD in
-		// Katamari had an E=255 Fs). Scale each E=255 Fs/Ft by 2^-1 through its exponent field
-		// and scale ACC by the same step when its exponent is at least 2; a smaller ACC lies far
-		// below such a product and is discarded by the alignment either way. Truncation, the
-		// Booth correction and the PS2 alignment only depend on mantissas and exponent gaps, so
-		// the scaled sum has the PS2 bits; its exponent is restored before it is stored. Both
-		// Fs and Ft at E=255 overflow the product and still fail. Needs proper testing in games.
-		xPAND(xmm3, xmm0, ptr128[s_vu_soft_abs]);
-		xPCMP.GTD(xmm3, ptr128[s_vu_soft_max_finite]);
-		xPAND(xmm4, xmm1, ptr128[s_vu_soft_abs]);
-		xPCMP.GTD(xmm4, ptr128[s_vu_soft_max_finite]);
-		xPAND(xmm3, ptr128[s_vu_soft_hidden_bit]);
-		xPAND(xmm4, ptr128[s_vu_soft_hidden_bit]);
-		xPSUB.D(xmm0, xmm3);
-		xPSUB.D(xmm1, xmm4);
-		xPOR(xmm3, xmm4);
-		xPAND(xmm4, xmm2, ptr128[s_vu_soft_abs]);
-		xPCMP.GTD(xmm4, ptr128[s_vu_soft_exp1_max]);
-		xPAND(xmm4, xmm3);
-		xPSUB.D(xmm2, xmm4);
-		xMOVAPS(ptr128[rsp + rebias_values], xmm3);
+		// Rescaling E=255 Fs/Ft/ACC here (as the inline MUL does) was tried and was bit exact, but the
+		// helper then ran its full packed checks and Booth call for those single-lane MADDs and was
+		// about 1% slower overall than failing early into the per-lane kernel (Katamari, Tiger Lake).
 		xMOVAPS(ptr128[rsp + source_values], xmm0);
 		xMOVAPS(ptr128[rsp + operand_values], xmm1);
 		xMOVAPS(ptr128[rsp + accumulator_values], xmm2);
@@ -2723,7 +2704,6 @@ static void mVUGenerateSoftMaddPackedKernels(microVU& mVU)
 		}
 		xForwardJNZ32 fail_result_domain;
 
-		xPADD.D(xmm0, ptr128[rsp + rebias_values]);
 		xMOVAPS(ptr128[r9 + VU_SOFT_RESULT_VALUE_OFFSET], xmm0);
 		xMOV(eax, 1);
 		xForwardJump32 kernel_finished;
