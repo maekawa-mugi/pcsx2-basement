@@ -545,9 +545,9 @@ public:
 
 #if defined(__AVX512VBMI__) && defined(__AVX512VL__)
 
-		// One VPERMB unswizzles the whole 64-byte column into four 16-byte rows.
-		// Needs proper testing on real hardware (written without VBMI hardware at hand).
-		const __m512i rows = _mm512_permutexvar_epi8(_mm512_load_si512(k_vbmi.r8[i]), _mm512_loadu_si512(src));
+		// One VPERMB unswizzles the 64-byte column i into four 16-byte rows (indices are column-relative).
+		// Checked with swizzle_test ReadTest.Read8 on Tiger Lake.
+		const __m512i rows = _mm512_permutexvar_epi8(_mm512_load_si512(k_vbmi.r8[i]), _mm512_loadu_si512(src + i * 64));
 		_mm_storeu_si128(reinterpret_cast<__m128i*>(&dst[dstpitch * 0]), _mm512_castsi512_si128(rows));
 		_mm_storeu_si128(reinterpret_cast<__m128i*>(&dst[dstpitch * 1]), _mm512_extracti32x4_epi32(rows, 1));
 		_mm_storeu_si128(reinterpret_cast<__m128i*>(&dst[dstpitch * 2]), _mm512_extracti32x4_epi32(rows, 2));
