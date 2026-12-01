@@ -15,6 +15,7 @@
 
 #ifdef __linux__
 #include <atomic>
+#include <cstdlib>
 #include <ctime>
 #include <mutex>
 #include <elf.h>
@@ -23,6 +24,8 @@
 #include <sys/syscall.h>
 #endif
 
+// On Linux, PCSX2_PERF_JIT=map writes /tmp/perf-<pid>.map and PCSX2_PERF_JIT=dump writes jit-<pid>.dump
+// (for `perf inject --jit` + `perf annotate`). Defining one of these forces that mode.
 //#define ProfileWithPerf
 //#define ProfileWithPerfJitDump
 
@@ -40,11 +43,37 @@ namespace Perf
 	Group vif("VIF");
 
 // Perf is only supported on linux
-#if defined(__linux__) && defined(ProfileWithPerf)
+#if defined(__linux__)
+	enum class PerfJitMode
+	{
+		None,
+		Map,
+		JitDump,
+	};
+
+	static PerfJitMode GetPerfJitMode()
+	{
+		static const PerfJitMode mode = [] {
+#if defined(ProfileWithPerf)
+			return PerfJitMode::Map;
+#elif defined(ProfileWithPerfJitDump)
+			return PerfJitMode::JitDump;
+#else
+			const char* env = std::getenv("PCSX2_PERF_JIT");
+			if (env && std::strcmp(env, "map") == 0)
+				return PerfJitMode::Map;
+			if (env && std::strcmp(env, "dump") == 0)
+				return PerfJitMode::JitDump;
+			return PerfJitMode::None;
+#endif
+		}();
+		return mode;
+	}
+
 	static std::FILE* s_map_file = nullptr;
 	static bool s_map_file_opened = false;
 	static std::mutex s_mutex;
-	static void RegisterMethod(const void* ptr, size_t size, const char* symbol)
+	static void RegisterMapMethod(const void* ptr, size_t size, const char* symbol)
 	{
 		std::unique_lock lock(s_mutex);
 
@@ -64,7 +93,7 @@ namespace Perf
 		std::fprintf(s_map_file, "%" PRIx64 " %zx %s\n", static_cast<u64>(reinterpret_cast<uintptr_t>(ptr)), size, symbol);
 		std::fflush(s_map_file);
 	}
-#elif defined(__linux__) && defined(ProfileWithPerfJitDump)
+
 	enum : u32
 	{
 		JIT_CODE_LOAD = 0,
@@ -117,7 +146,7 @@ namespace Perf
 	static std::mutex s_jitdump_mutex;
 	static u32 s_jitdump_record_id;
 
-	static void RegisterMethod(const void* ptr, size_t size, const char* symbol)
+	static void RegisterJitDumpMethod(const void* ptr, size_t size, const char* symbol)
 	{
 		const u32 namelen = std::strlen(symbol) + 1;
 
@@ -165,8 +194,10 @@ namespace Perf
 		std::fwrite(ptr, size, 1, s_jitdump_file);
 		std::fflush(s_jitdump_file);
 	}
-#elif defined(ENABLE_VTUNE)
-	static void RegisterMethod(const void* ptr, size_t size, const char* symbol)
+#endif
+
+#if defined(ENABLE_VTUNE)
+	static void RegisterVTuneMethod(const void* ptr, size_t size, const char* symbol)
 	{
 		iJIT_Method_Load_V2 ml = {};
 		ml.method_id = iJIT_GetNewMethodID();
@@ -177,9 +208,40 @@ namespace Perf
 	}
 #endif
 
-#if (defined(__linux__) && (defined(ProfileWithPerf) || defined(ProfileWithPerfJitDump))) || defined(ENABLE_VTUNE)
+#if defined(__linux__) || defined(ENABLE_VTUNE)
+	static bool IsRegistrationEnabled()
+	{
+#if defined(ENABLE_VTUNE)
+		return true;
+#else
+		return GetPerfJitMode() != PerfJitMode::None;
+#endif
+	}
+
+	static void RegisterMethod(const void* ptr, size_t size, const char* symbol)
+	{
+#if defined(__linux__)
+		switch (GetPerfJitMode())
+		{
+			case PerfJitMode::Map:
+				RegisterMapMethod(ptr, size, symbol);
+				return;
+			case PerfJitMode::JitDump:
+				RegisterJitDumpMethod(ptr, size, symbol);
+				return;
+			default:
+				break;
+		}
+#endif
+#if defined(ENABLE_VTUNE)
+		RegisterVTuneMethod(ptr, size, symbol);
+#endif
+	}
+
 	void Group::Register(const void* ptr, size_t size, const char* symbol)
 	{
+		if (!IsRegistrationEnabled())
+			return;
 		char full_symbol[128];
 		if (HasPrefix())
 			std::snprintf(full_symbol, std::size(full_symbol), "%s_%s", m_prefix, symbol);
@@ -190,6 +252,8 @@ namespace Perf
 
 	void Group::RegisterPC(const void* ptr, size_t size, u32 pc)
 	{
+		if (!IsRegistrationEnabled())
+			return;
 		char full_symbol[128];
 		if (HasPrefix())
 			std::snprintf(full_symbol, std::size(full_symbol), "%s_%08X", m_prefix, pc);
@@ -200,6 +264,8 @@ namespace Perf
 
 	void Group::RegisterKey(const void* ptr, size_t size, const char* prefix, u64 key)
 	{
+		if (!IsRegistrationEnabled())
+			return;
 		char full_symbol[128];
 		if (HasPrefix())
 			std::snprintf(full_symbol, std::size(full_symbol), "%s_%s%016" PRIX64, m_prefix, prefix, key);

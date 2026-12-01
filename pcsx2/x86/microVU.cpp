@@ -77,19 +77,27 @@ void mVUreset(microVU& mVU, bool resetReserve)
 	mVUGenerateCompareState(mVU);
 	if (use_soft_float)
 	{
-		mVUGenerateSoftAddExactLaneKernel(mVU);
-		mVUGenerateSoftAddLaneRepairKernel(mVU);
-		mVUGenerateSoftMulExactKernel(mVU);
-		mVUGenerateSoftMulExactVectorKernel(mVU);
-		mVUGenerateSoftMulBoothPackedKernel(mVU);
+		// Name the shared soft-float kernels for perf/VTune; without this their samples show up as
+		// bare addresses (about 40% of MTVU time in Katamari with VU1 soft float).
+		const auto registerKernel = [&mVU](const char* name, auto&& generate) {
+			u8* const start = xGetPtr();
+			generate();
+			(mVU.index ? Perf::vu1 : Perf::vu0).Register(start, static_cast<size_t>(xGetPtr() - start), name);
+		};
+		registerKernel("SoftAddExactLane", [&] { mVUGenerateSoftAddExactLaneKernel(mVU); });
+		registerKernel("SoftAddLaneRepair", [&] { mVUGenerateSoftAddLaneRepairKernel(mVU); });
+		registerKernel("SoftMulExact", [&] { mVUGenerateSoftMulExactKernel(mVU); });
+		registerKernel("SoftMulExactVector", [&] { mVUGenerateSoftMulExactVectorKernel(mVU); });
+		registerKernel("SoftMulBoothPacked", [&] { mVUGenerateSoftMulBoothPackedKernel(mVU); });
 		if (use_soft_madd_packed)
-			mVUGenerateSoftMaddPackedKernels(mVU);
-		mVUGenerateSoftMaddIntegratedLaneKernel(mVU);
-		mVUGenerateSoftMaddExactVectorKernels(mVU);
-		mVUGenerateLowerSrtReciprocalSoftExactKernel(mVU);
-		const mVUSoftDivCapTailPatch div_cap_tail = mVUGenerateLowerDivSoftExactKernel(mVU);
-		mVUGenerateLowerSqrtSoftExactKernel(mVU);
-		mVUGenerateLowerRsqrtSoftExactKernel(mVU);
+			registerKernel("SoftMaddPacked", [&] { mVUGenerateSoftMaddPackedKernels(mVU); });
+		registerKernel("SoftMaddIntegratedLane", [&] { mVUGenerateSoftMaddIntegratedLaneKernel(mVU); });
+		registerKernel("SoftMaddExactVector", [&] { mVUGenerateSoftMaddExactVectorKernels(mVU); });
+		registerKernel("SoftSrtReciprocal", [&] { mVUGenerateLowerSrtReciprocalSoftExactKernel(mVU); });
+		mVUSoftDivCapTailPatch div_cap_tail;
+		registerKernel("SoftDiv", [&] { div_cap_tail = mVUGenerateLowerDivSoftExactKernel(mVU); });
+		registerKernel("SoftSqrt", [&] { mVUGenerateLowerSqrtSoftExactKernel(mVU); });
+		registerKernel("SoftRsqrt", [&] { mVUGenerateLowerRsqrtSoftExactKernel(mVU); });
 		u8* const main_region_end = xGetPtr();
 		u8* const rec_end = mVU.index ? SysMemory::GetVU1RecEnd() : SysMemory::GetVU0RecEnd();
 		u8* const tail_begin = rec_end - mVUsoftDivCapTailReserve;
