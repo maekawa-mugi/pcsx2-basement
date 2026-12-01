@@ -4,6 +4,8 @@
 #include <chrono>
 #include <vector>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 #include "common/Timer.h"
 #include "common/Threading.h"
@@ -253,6 +255,22 @@ namespace PerformanceMetrics
 			thread.last_cpu_time = time;
 			thread.usage = static_cast<double>(delta) * pct_divider;
 			thread.time = static_cast<double>(delta) * time_divider;
+		}
+
+		// PCSX2_PERF_LOG=1: one line per update on stderr with the OSD numbers, for scripted A/B runs.
+		static const bool s_perf_log = [] {
+			const char* env = std::getenv("PCSX2_PERF_LOG");
+			return env && env[0] != '\0' && env[0] != '0';
+		}();
+		if (s_perf_log)
+		{
+			std::fprintf(stderr, "[PerfLog] frame=%llu fps=%.2f ifps=%.2f speed=%.1f ee=%.1f%%/%.2fms vu=%.1f%%/%.2fms gs=%.1f%%/%.2fms",
+				static_cast<unsigned long long>(s_frame_number), s_fps, s_internal_fps, GetSpeed(), s_cpu_thread_usage,
+				s_cpu_thread_time, s_vu_thread_usage, s_vu_thread_time, s_gs_thread_usage, s_gs_thread_time);
+			for (const GSSWThreadStats& thread : s_gs_sw_threads)
+				std::fprintf(stderr, " sw=%.1f%%/%.2fms", thread.usage, thread.time);
+			std::fputc('\n', stderr);
+			std::fflush(stderr);
 		}
 
 		if (s_saved_metrics_remaining_seconds > 0.0f)
