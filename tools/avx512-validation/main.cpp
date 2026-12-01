@@ -1598,6 +1598,61 @@ int main()
 		}
 	}
 	std::puts("PASS Booth/MADD/MSUB: 100000 vectors, all masks, miss/hit and fallback");
+	// Oracle check of the scalar MADD/MSUB helper (softMaddPacked): whenever it reports success, every
+	// active lane must equal PS2Float ACC.MulAdd/MulSub(Fs, Ft) and the oracle must have no O/U flag.
+	// E=255 Fs/Ft/ACC lanes are forced often, since the helper rescales those (see the kernel).
+	{
+		std::mt19937 orng(0x6d616464);
+		static constexpr u32 exponents[] = {1, 2, 24, 60, 100, 126, 127, 128, 129, 150, 200, 253, 254, 255};
+		const auto randomValue = [&](bool force_big) {
+			const u32 exponent = force_big ? 255 : exponents[orng() % std::size(exponents)];
+			const u32 mantissa = (orng() & 3) == 0 ? 0x7fffff : orng() & 0x7fffff;
+			return ((orng() & 1) << 31) | (exponent << 23) | mantissa;
+		};
+		u64 successes = 0, big_successes = 0, lanes_checked = 0;
+		for (unsigned i = 0; i < 400000; i++)
+		{
+			alignas(16) u32 a[4], b[4], c[4];
+			for (int lane = 0; lane < 4; lane++)
+			{
+				a[lane] = randomValue((orng() & 3) == 0);
+				b[lane] = randomValue((orng() & 15) == 0);
+				c[lane] = randomValue((orng() & 3) == 0);
+			}
+			const u32 mask = (i & 7) == 7 ? (orng() & 15) | 1 : 8u >> (i & 3);
+			for (const Backend* backend : {&baseline, &extended})
+			{
+				for (int sub = 0; sub < 2; sub++)
+				{
+					alignas(16) VuSoftFmacJitResult r{};
+					if (!backend->madd[sub](a, b, c, &r, mask, 0))
+						continue;
+					successes++;
+					bool any_big = false;
+					for (int lane = 0; lane < 4; lane++)
+					{
+						if (!(mask & (8u >> lane)))
+							continue;
+						const PS2Float acc(c[lane]);
+						const PS2Float expected = sub ? PS2Float(acc).MulSub(PS2Float(a[lane]), PS2Float(b[lane])) :
+						                                PS2Float(acc).MulAdd(PS2Float(a[lane]), PS2Float(b[lane]));
+						any_big |= ((a[lane] >> 23) & 0xff) == 0xff || ((b[lane] >> 23) & 0xff) == 0xff || ((c[lane] >> 23) & 0xff) == 0xff;
+						lanes_checked++;
+						if (r.value[lane] != expected.raw || expected.HasOverflow() || expected.HasUnderflow())
+						{
+							std::printf("FAIL packed MADD oracle %s sub=%d mask=%x lane=%d s=%08x t=%08x acc=%08x got=%08x expected=%08x O=%d U=%d\n",
+								backend == &baseline ? "AVX2" : "AVX512", sub, mask, lane, a[lane], b[lane], c[lane], r.value[lane],
+								expected.raw, expected.HasOverflow(), expected.HasUnderflow());
+							return 1;
+						}
+					}
+					big_successes += any_big;
+				}
+			}
+		}
+		std::printf("PASS packed MADD/MSUB helper vs PS2Float: %llu successful calls (%llu with an E=255 input), %llu lanes\n",
+			(unsigned long long)successes, (unsigned long long)big_successes, (unsigned long long)lanes_checked);
+	}
 	// Force the rare regular Booth correction, which random raw floats seldom reach.
 	std::vector<std::array<u32, 2>> correctionInputs;
 	while (correctionInputs.size() < 4096)

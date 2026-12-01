@@ -37,6 +37,10 @@ output += ["struct microVU { u32 index = 0;\n" + fields + "};\n"]
 output += ["static constexpr sptr VU_SOFT_RESULT_VALUE_OFFSET = offsetof(VuSoftFmacJitResult, value);\n"]
 output += ["template <typename MacFlags>\n" + function(soft, "mVUemitUpperStatusFromMacFlags")]
 output += [function(soft, "mVUupperSoftNeedsTruncateMxcsr")]
+# Profile hooks used inside the kernels (disabled in the harness; see inline_tests.cpp).
+output += ['#include "pcsx2/x86/AVX512Profile.h"', '#include <deque>']
+output += [soft[soft.index("// Opt-in AVX-512 planning profile."):soft.index("// Profile only: classify each active lane of a MUL")]]
+output += [soft[soft.index("// Binds fallback edges."):soft.index("static VuUpperFmacSoftOperandSource mVUselectUpperSoftOperandSource")]]
 for name in ["mVUGenerateSoftMulExactKernel", "mVUGenerateSoftMaddIntegratedLaneKernel",
              "mVUGenerateSoftAddExactLaneKernel", "mVUGenerateSoftMulExactVectorKernel",
              "mVUGenerateSoftMulBoothPackedKernel", "mVUGenerateSoftMaddPackedKernels",

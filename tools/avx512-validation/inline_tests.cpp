@@ -562,6 +562,12 @@ namespace UpperSoftInline
 									for (u32& lane : g_vf[1])
 										if (rng() & 1)
 											lane &= (rng() & 1) ? 0x80000000u : 0x807fffffu;
+								// And E=255 into some Fs and ACC lanes (scalar MADD helper rebias path).
+								if ((iter & 3) == 2)
+									for (int r : {1, 32})
+										for (u32& lane : g_vf[r])
+											if (rng() & 1)
+												lane |= 0x7f800000u;
 								g_vf[0][0] = g_vf[0][1] = g_vf[0][2] = 0;
 								g_vf[0][3] = 0x3f800000;
 								for (u32& st : g_status)

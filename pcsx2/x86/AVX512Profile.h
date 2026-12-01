@@ -76,6 +76,13 @@ namespace AVX512Profile
 		VuMaddPackedFailCorrected,
 		VuMaddPackedFailExponentDifference,
 		VuMaddPackedFailResult,
+		// Active lanes of softMaddPacked input failures; keep contiguous in this order.
+		VuMaddPackedInSourceZero,
+		VuMaddPackedInSourceBig,
+		VuMaddPackedInOperandZero,
+		VuMaddPackedInOperandBig,
+		VuMaddPackedInAccZero,
+		VuMaddPackedInAccBig,
 		SoftCounterCount
 	};
 
