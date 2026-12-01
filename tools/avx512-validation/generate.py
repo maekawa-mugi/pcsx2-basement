@@ -56,6 +56,12 @@ output += ["alignas(16) static const u32 s_pos[4] = {0x7fffffff, 0xffffffff, 0xf
 output += ["namespace Perf { struct HarnessGroup { void Register(const void*, size_t, const char*) {} }; inline HarnessGroup ee; }"]
 output += [ee[ee.index("static const void* s_fpuSoftAddSubExact"):ee.index("void GenerateSoftFloatKernels()")]]
 output += [function(ee, "GenerateSoftFloatKernels")]
+output += [function(ee, "fpuEmitSoftMulFast")]
+# The ADD fast path takes two scratch XMMs from the EE allocator; the harness wrappers own xmm14/15.
+output += ["static int s_harness_xmm_temp = 0;\n"
+           "static int _allocTempXMMreg(XMMSSEType) { return 14 + (s_harness_xmm_temp++ & 1); }\n"
+           "static void _freeXMMreg(int) {}\n"]
+output += ["template <bool subtract, bool madd>\n" + function(ee, "fpuEmitSoftAddFast")]
 Path(sys.argv[1]).write_text("\n".join(output))
 # Extract the complete production MMI instruction sequences. Only register
 # allocation and profiling are replaced; the emitted arithmetic is unchanged.

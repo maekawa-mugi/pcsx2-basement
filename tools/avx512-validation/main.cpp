@@ -1598,6 +1598,148 @@ int main()
 		}
 	}
 	std::puts("PASS Booth/MADD/MSUB: 100000 vectors, all masks, miss/hit and fallback");
+	// EE FPU MUL inline fast path (fpuEmitSoftMulFast) with the kernel as its slow path, against
+	// PS2Float (bits and O/U flags) and the kernel alone. Exponents are biased toward the fast-path
+	// boundaries (product exponent 0..255 and beyond) and mantissas toward powers of two and the
+	// Booth-visibility threshold.
+	{
+		using EeMul = u64 (*)(u32, u32);
+		const auto eeMulInline = reinterpret_cast<EeMul>(xGetAlignedCallTarget());
+		saveABI();
+		xMOV(eax, edi);
+		xMOV(edx, esi);
+		fpuEmitSoftMulFast([] { xCALL(s_fpuSoftMulExact); });
+		xSHL(rdx, 32);
+		xOR(rax, rdx);
+		restoreABI();
+		std::mt19937 erng(0x45454d55);
+		u64 checked = 0;
+		for (unsigned i = 0; i < 3000000; i++)
+		{
+			u32 ea = erng() & 0xff, eb;
+			switch (erng() & 3)
+			{
+				case 0: eb = erng() & 0xff; break;
+				case 1: eb = (127 + 253 - ea + (erng() % 5) - 2) & 0xff; break; // product exponent near 253/254
+				case 2: eb = (127 + 1 - ea + (erng() % 5) - 2) & 0xff; break; // product exponent near 0/1
+				default: eb = 120 + (erng() % 16); break;
+			}
+			u32 ma = erng() & 0x7fffff, mb = erng() & 0x7fffff;
+			if ((erng() & 7) == 0)
+				mb = 0;
+			else if ((erng() & 3) == 0)
+				mb &= 0x7f0000 | (erng() & 1); // short Ft constants; the odd bit keeps a Booth term
+			if ((erng() & 7) == 0)
+				ma = 0;
+			else if ((erng() & 3) == 0)
+				ma &= ~0u << (erng() % 23); // short Fs: small low product bits
+			const u32 a = ((erng() & 1) << 31) | (ea << 23) | ma;
+			const u32 b = ((erng() & 1) << 31) | (eb << 23) | mb;
+			const u64 got = eeMulInline(a, b);
+			const u64 oracle = arithmeticOracle(7, a, b);
+			const u64 kernel = extended.scalar[7](a, b, 0, 0, 0);
+			checked++;
+			if (got != oracle || got != kernel)
+			{
+				std::printf("FAIL EE MUL inline %08x * %08x: inline=%016llx oracle=%016llx kernel=%016llx\n", a, b,
+					(unsigned long long)got, (unsigned long long)oracle, (unsigned long long)kernel);
+				return 1;
+			}
+		}
+		std::printf("PASS EE MUL inline fast path: %llu inputs vs PS2Float and the kernel (bits and flags)\n",
+			(unsigned long long)checked);
+	}
+
+	// EE FPU ADD/SUB and MADD/MSUB add-stage inline fast path (fpuEmitSoftAddFast, VADDSS {rz-sae})
+	// with the kernel as its slow path, against the kernel alone and, for ADD/SUB and flag-free MADD,
+	// PS2Float Add/Sub. Exponent gaps around the 24/25 cutoff, exponents 0/1/253/254/255, short
+	// mantissas and near-cancellation are biased in. MXCSR keeps FTZ/DAZ on as in the EE recompiler.
+	if (x86Emitter::avx512.HasCore())
+	{
+		using EeAdd = u64 (*)(u32, u32, u32, u32);
+		const auto emitWrapper = [](int variant, bool inline_path) {
+			// variant: 0 ADD, 1 SUB, 2 MADD, 3 MSUB. args: a, b, product flags, ACC overflow.
+			const auto fn = reinterpret_cast<EeAdd>(xGetAlignedCallTarget());
+			saveABI();
+			xMOV(r8d, edx);
+			xMOV(r9d, ecx);
+			xMOV(ecx, r8d);
+			xMOV(eax, edi);
+			xMOV(edx, esi);
+			if (!inline_path)
+				xCALL(variant < 2 ? s_fpuSoftAddSubExact[variant] : s_fpuSoftMaddExact[variant - 2]);
+			else if (variant == 0)
+				fpuEmitSoftAddFast<false, false>([] { xCALL(s_fpuSoftAddSubExact[0]); });
+			else if (variant == 1)
+				fpuEmitSoftAddFast<true, false>([] { xCALL(s_fpuSoftAddSubExact[1]); });
+			else if (variant == 2)
+				fpuEmitSoftAddFast<false, true>([] { xCALL(s_fpuSoftMaddExact[0]); });
+			else
+				fpuEmitSoftAddFast<true, true>([] { xCALL(s_fpuSoftMaddExact[1]); });
+			xSHL(rdx, 32);
+			xOR(rax, rdx);
+			restoreABI();
+			return fn;
+		};
+		EeAdd inline_fn[4], kernel_fn[4];
+		for (int v = 0; v < 4; v++)
+		{
+			inline_fn[v] = emitWrapper(v, true);
+			kernel_fn[v] = emitWrapper(v, false);
+		}
+		const u32 saved_mxcsr = _mm_getcsr();
+		_mm_setcsr((saved_mxcsr & ~0x6000u) | 0x8040u); // FTZ, DAZ, round to nearest
+		std::mt19937 arng(0x41444446);
+		u64 checked = 0, fast_eligible = 0;
+		for (unsigned i = 0; i < 4000000; i++)
+		{
+			const int v = i & 3;
+			u32 ea = arng() & 0xff;
+			if ((arng() & 3) == 0)
+			{
+				static constexpr u32 edges[] = {0, 1, 2, 252, 253, 254, 255};
+				ea = edges[arng() % std::size(edges)];
+			}
+			u32 eb;
+			switch (arng() & 3)
+			{
+				case 0: eb = arng() & 0xff; break;
+				case 1: eb = (ea + (arng() % 53) - 26) & 0xff; break; // gaps -26..26
+				default: eb = (ea + (arng() % 5) - 2) & 0xff; break; // cancellation range
+			}
+			u32 ma = arng() & 0x7fffff, mb = arng() & 0x7fffff;
+			if ((arng() & 7) == 0)
+				ma &= ~0u << (arng() % 23);
+			if ((arng() & 7) == 0)
+				mb &= ~0u << (arng() % 23);
+			if ((arng() & 7) == 0)
+				mb = (ma + (arng() % 7) - 3) & 0x7fffff; // near-equal magnitudes
+			const u32 a = ((arng() & 1) << 31) | (ea << 23) | ma;
+			const u32 b = ((arng() & 1) << 31) | (eb << 23) | mb;
+			// MADD product flags: 0, overflow, underflow; ACC overflow 0/1.
+			const u32 pflags = v < 2 ? 0 : ((arng() & 3) == 0 ? 1 + (arng() & 1) : 0);
+			const u32 accflag = v < 2 ? 0 : ((arng() & 7) == 0);
+			const u64 got = inline_fn[v](a, b, pflags, accflag);
+			const u64 kernel = kernel_fn[v](a, b, pflags, accflag);
+			const bool oracle_applies = v < 2 || (!(pflags & 1) && !accflag);
+			const u64 oracle = oracle_applies ? arithmeticOracle(5 + (v & 1), a, b) : kernel;
+			checked++;
+			fast_eligible += ea - 1 < 253 && eb - 1 < 253;
+			if (got != kernel || got != oracle)
+			{
+				_mm_setcsr(saved_mxcsr);
+				std::printf("FAIL EE %s inline %08x, %08x pflags=%u acc=%u: inline=%016llx kernel=%016llx oracle=%016llx\n",
+					v == 0 ? "ADD" : v == 1 ? "SUB" : v == 2 ? "MADD" : "MSUB", a, b, pflags, accflag,
+					(unsigned long long)got, (unsigned long long)kernel, (unsigned long long)oracle);
+				return 1;
+			}
+		}
+		_mm_setcsr(saved_mxcsr);
+		std::printf("PASS EE ADD/SUB/MADD/MSUB inline fast path: %llu inputs (%llu with both exponents 1..253) vs the "
+		            "kernel and PS2Float (bits and flags)\n",
+			(unsigned long long)checked, (unsigned long long)fast_eligible);
+	}
+
 	// Oracle check of the scalar MADD/MSUB helper (softMaddPacked): whenever it reports success, every
 	// active lane must equal PS2Float ACC.MulAdd/MulSub(Fs, Ft) and the oracle must have no O/U flag.
 	// E=255 Fs/Ft/ACC lanes are forced often, since the helper rescales those (see the kernel).

@@ -1772,6 +1772,9 @@ static void fpuLoadSoftOperand(
 		xMOV(dst, ptr32[&fpuRegs.fpr[fpureg]]);
 }
 
+template <bool subtract, bool madd>
+static void fpuEmitSoftAddFast(void (*emit_slow_call)());
+
 template <eeOpcode opcode, bool subtract, bool writes_acc>
 static void recSoftAddSub(EERecompileInfo info)
 {
@@ -1779,7 +1782,7 @@ static void recSoftAddSub(EERecompileInfo info)
 	fpuPrepareSoftKernelCall();
 	fpuLoadSoftOperand(eax, info, PROCESS_EE_S, _Fs_, EEREC_S);
 	fpuLoadSoftOperand(edx, info, PROCESS_EE_T, _Ft_, EEREC_T);
-	_eeCallWithHighXMM(s_fpuSoftAddSubExact[subtract ? 1 : 0]);
+	fpuEmitSoftAddFast<subtract, false>([] { _eeCallWithHighXMM(s_fpuSoftAddSubExact[subtract ? 1 : 0]); });
 	const int destination = writes_acc ? EEREC_ACC : EEREC_D;
 	xMOVDZX(xRegisterSSE(destination), eax);
 	if constexpr (writes_acc)
@@ -1792,6 +1795,165 @@ static void recSoftAddSub(EERecompileInfo info)
 }
 
 
+// eax = Fs raw, edx = Ft raw -> eax = raw PS2 product, edx = overflow(1)/underflow(2) flags, the
+// s_fpuSoftMulExact ABI. The common case is done inline with one 24x24 integer multiply: both
+// exponents non-zero and Ea + Eb - 127 in 1..253 (no zero, underflow, overflow or E=255 result),
+// and either the low 16 bits of Ft are zero (no Booth correction at all) or the low 23 product bits
+// are at least 0x8000, where the kernel shows that the PS2 Booth correction cannot reach the kept bits. Then the PS2 result is the
+// truncated product. Everything else calls the kernel through emit_slow_call. Clobbers ecx, r8-r11.
+// (The EE soft-float kernels were 36% of the EE thread in an EE-bound scene.) Needs proper testing.
+static void fpuEmitSoftMulFast(void (*emit_slow_call)())
+{
+	xMOV(r8d, eax); // raw Fs
+	xMOV(r9d, edx); // raw Ft
+	xMOV(ecx, eax);
+	xSHR(ecx, 23);
+	xAND(ecx, 0xff);
+	xForwardJZ32 slow_fs_zero;
+	xMOV(r11d, edx);
+	xSHR(r11d, 23);
+	xAND(r11d, 0xff);
+	xForwardJZ32 slow_ft_zero;
+	xLEA(r11d, ptr[rcx + r11 - 128]); // e - 1
+	xCMP(r11d, 252);
+	xForwardJA32 slow_exponent;
+	xMOV(eax, r8d);
+	xAND(eax, 0x7fffff);
+	xOR(eax, 0x800000); // ma
+	xMOV(ecx, r9d);
+	xAND(ecx, 0x7fffff);
+	xOR(ecx, 0x800000); // mb
+	xUMUL(ecx); // edx:eax = ma * mb (48 bits)
+	// The Booth recoding only reads bits -1..15 of mb. With those zero every partial product is
+	// zero and the full product has bit 15 clear, so there is no correction (short constants
+	// such as 0.5, 1.5 or 100.0 take this path).
+	xTEST(r9d, 0xffff);
+	xForwardJZ8 no_correction;
+	xMOV(ecx, eax);
+	xAND(ecx, 0x7fffff);
+	xCMP(ecx, 0x8000);
+	xForwardJB32 slow_correction;
+	no_correction.SetTarget();
+	xMOV(r10d, eax);
+	xSHL(rdx, 32);
+	xOR(rdx, r10);
+	xSHR(rdx, 23); // truncated product mantissa, 24 or 25 bits
+	xINC(r11d); // e
+	xCMP(edx, 0x1000000);
+	xForwardJB8 normalized;
+	xSHR(edx, 1);
+	xINC(r11d);
+	normalized.SetTarget();
+	xAND(edx, 0x7fffff);
+	xSHL(r11d, 23);
+	xOR(edx, r11d);
+	xMOV(eax, r8d);
+	xXOR(eax, r9d);
+	xAND(eax, 0x80000000);
+	xOR(eax, edx);
+	xXOR(edx, edx);
+	xForwardJump32 done;
+	slow_fs_zero.SetTarget();
+	slow_ft_zero.SetTarget();
+	slow_exponent.SetTarget();
+	slow_correction.SetTarget();
+	xMOV(eax, r8d);
+	xMOV(edx, r9d);
+	emit_slow_call();
+	done.SetTarget();
+}
+
+// AVX-512 only. eax = a, edx = b -> eax = raw PS2 a + b (or a - b), edx = 0, the
+// s_fpuSoftAddSubExact ABI. PS2 ADD first clears the low |Ea - Eb| - 1 bits of the operand with the
+// smaller exponent; after that its 6-guard-bit alignment shift drops nothing, so the result is the
+// exact sum truncated toward zero, i.e. VADDSS {rz-sae} of the masked operands. That holds for
+// both exponents in 1..253 (no E=255 operand or result, no IEEE overflow) and a non-zero result
+// exponent; exponent gaps over 24, zero/underflowed results and everything else call the kernel.
+// With madd the inputs follow the s_fpuSoftMaddExact ABI instead (ecx = r8d = product flags,
+// r9d = ACC overflow) and the fast path also requires no ACC or product overflow, where the MADD
+// kernel is the plain ADD/SUB. Clobbers ecx, r9-r11 (restored for the slow call). Needs proper testing.
+template <bool subtract, bool madd>
+static void fpuEmitSoftAddFast(void (*emit_slow_call)())
+{
+	if (!x86Emitter::avx512.HasCore())
+	{
+		emit_slow_call();
+		return;
+	}
+	const xRegisterSSE xa(_allocTempXMMreg(XMMT_FPS));
+	const xRegisterSSE xb(_allocTempXMMreg(XMMT_FPS));
+	std::optional<xForwardJump32> slow_madd_flags;
+	if constexpr (madd)
+	{
+		xMOV(r10d, r9d);
+		xOR(r10d, ecx);
+		xTEST(r10d, 1);
+		slow_madd_flags.emplace(Jcc_NotZero);
+	}
+	xMOV(r10d, eax);
+	xMOV(r9d, edx);
+	if constexpr (subtract)
+		xXOR(r9d, 0x80000000);
+	xMOV(ecx, r10d);
+	xSHR(ecx, 23);
+	xAND(ecx, 0xff);
+	xLEA(r11d, ptr[rcx - 1]);
+	xCMP(r11d, 252);
+	xForwardJA32 slow_a_exponent;
+	xMOV(r11d, r9d);
+	xSHR(r11d, 23);
+	xAND(r11d, 0xff);
+	xSUB(ecx, r11d); // Ea - Eb
+	xDEC(r11d);
+	xCMP(r11d, 252);
+	xForwardJA32 slow_b_exponent;
+	xCMP(ecx, 24);
+	xForwardJG32 slow_a_much_larger;
+	xCMP(ecx, -24);
+	xForwardJL32 slow_b_much_larger;
+	xTEST(ecx, ecx);
+	xForwardJZ8 operands_ready;
+	xForwardJS8 a_smaller;
+	xDEC(ecx);
+	xMOV(r11d, 0xffffffff);
+	xSHL(r11d, cl);
+	xAND(r9d, r11d);
+	xForwardJump8 operands_ready_from_b;
+	a_smaller.SetTarget();
+	xNEG(ecx);
+	xDEC(ecx);
+	xMOV(r11d, 0xffffffff);
+	xSHL(r11d, cl);
+	xAND(r10d, r11d);
+	operands_ready.SetTarget();
+	operands_ready_from_b.SetTarget();
+	xMOVDZX(xa, r10d);
+	xMOVDZX(xb, r9d);
+	xVADDSS_RZ(xa, xa, xb);
+	xMOVD(r10d, xa);
+	xTEST(r10d, 0x7f800000);
+	xForwardJZ32 slow_result;
+	xMOV(eax, r10d);
+	xXOR(edx, edx);
+	xForwardJump32 done;
+	_freeXMMreg(xb.GetId());
+	_freeXMMreg(xa.GetId());
+
+	slow_a_exponent.SetTarget();
+	slow_b_exponent.SetTarget();
+	slow_a_much_larger.SetTarget();
+	slow_b_much_larger.SetTarget();
+	slow_result.SetTarget();
+	if constexpr (madd)
+	{
+		xXOR(r9d, r9d); // the fast path only gets here with no ACC overflow
+		xMOV(ecx, r8d);
+		slow_madd_flags->SetTarget();
+	}
+	emit_slow_call();
+	done.SetTarget();
+}
+
 template <eeOpcode opcode, bool writes_acc>
 static void recSoftMul(EERecompileInfo info)
 {
@@ -1799,7 +1961,7 @@ static void recSoftMul(EERecompileInfo info)
 	fpuPrepareSoftKernelCall();
 	fpuLoadSoftOperand(eax, info, PROCESS_EE_S, _Fs_, EEREC_S);
 	fpuLoadSoftOperand(edx, info, PROCESS_EE_T, _Ft_, EEREC_T);
-	_eeCallWithHighXMM(s_fpuSoftMulExact);
+	fpuEmitSoftMulFast([] { _eeCallWithHighXMM(s_fpuSoftMulExact); });
 	const int destination = writes_acc ? EEREC_ACC : EEREC_D;
 	xMOVDZX(xRegisterSSE(destination), eax);
 	if constexpr (writes_acc)
@@ -1818,7 +1980,7 @@ static void recSoftMadd(EERecompileInfo info)
 	fpuPrepareSoftKernelCall();
 	fpuLoadSoftOperand(eax, info, PROCESS_EE_S, _Fs_, EEREC_S);
 	fpuLoadSoftOperand(edx, info, PROCESS_EE_T, _Ft_, EEREC_T);
-	_eeCallWithHighXMM(s_fpuSoftMulExact);
+	fpuEmitSoftMulFast([] { _eeCallWithHighXMM(s_fpuSoftMulExact); });
 	xMOV(r8d, edx);
 	xMOV(ecx, edx);
 	xMOV(edx, eax);
@@ -1827,7 +1989,7 @@ static void recSoftMadd(EERecompileInfo info)
 	else
 		xMOV(eax, ptr32[&fpuRegs.ACC]);
 	xMOV(r9d, ptr32[&fpuRegs.ACCflag]);
-	_eeCallWithHighXMM(s_fpuSoftMaddExact[subtract ? 1 : 0]);
+	fpuEmitSoftAddFast<subtract, true>([] { _eeCallWithHighXMM(s_fpuSoftMaddExact[subtract ? 1 : 0]); });
 	const int destination = writes_acc ? EEREC_ACC : EEREC_D;
 	xMOVDZX(xRegisterSSE(destination), eax);
 	if constexpr (writes_acc)
