@@ -827,6 +827,34 @@ void GenerateSoftFloatKernels()
 			xCMP(eax, 0);
 			xForwardJL32 div_underflow_result;
 
+			// Dividend +/-1.0 (RSQRT's 1/sqrt(x) and reciprocals): the SRT quotient is the truncated
+			// 2^47 / mb plus the divisor-mantissa-indexed reciprocal correction bit, the VU
+			// reciprocal kernel's closed form, exhaustively equal to PS2Float::Div (avx512-validation).
+			xMOV(eax, ptr32[rsp + div_fs_raw]);
+			xAND(eax, 0x7fffffff);
+			xCMP(eax, 0x3f800000);
+			xForwardJNE32 div_not_reciprocal;
+			xMOV(r11d, ptr32[rsp + div_ft_raw]);
+			xAND(r11d, 0x7fffff);
+			xOR(r11d, 0x800000);
+			xMOV64(rax, 0x800000000000ULL);
+			xXOR(edx, edx);
+			xUDIV(r11);
+			xMOV(ecx, ptr32[rsp + div_ft_raw]);
+			xAND(ecx, 0x7fffff);
+			xMOV64(r10, reinterpret_cast<uptr>(MicroVUSoftFloatTables::reciprocal_correction_lookup));
+			xXOR(r9d, r9d);
+			xBT(ptr32[r10], ecx);
+			xSETB(r9b);
+			xADD(eax, r9d);
+			xCMP(eax, 1 << 24);
+			xForwardJB8 div_reciprocal_normalized;
+			xSHR(eax, 1);
+			xINC(ptr32[rsp + div_result_exp]);
+			div_reciprocal_normalized.SetTarget();
+			xForwardJump32 div_reciprocal_ready;
+			div_not_reciprocal.SetTarget();
+
 			if (use_cap_exit)
 			{
 				xMOV(r9d, ptr32[rsp + div_fs_raw]);
@@ -878,6 +906,7 @@ void GenerateSoftFloatKernels()
 			div_quotient_normalized.SetTarget();
 			if (div_cap_quotient_ready.has_value())
 				div_cap_quotient_ready->SetTarget();
+			div_reciprocal_ready.SetTarget();
 			xMOV(edx, ptr32[rsp + div_result_exp]);
 			xCMP(edx, 255);
 			xForwardJG32 div_overflow_after_normalize;
@@ -998,13 +1027,16 @@ void GenerateSoftFloatKernels()
 				xMOVUPS(xmm0, ptr[rsp + sqrt_saved_xmm0]);
 			}
 
+			// Same closed form as the VU SQRT kernel, exhaustively equal to PS2Float::Sqrt for every
+			// mantissa and exponent parity (avx512-validation): the SRT root is the chop floor R
+			// unless the radicand X lies above the midpoint R(R + 1), where it adds the
+			// mantissa/parity-indexed correction bit. Only E=255 inputs still run the recurrence.
 			xMOV(eax, r9d);
 			xAND(eax, 0x7fffff);
 			xOR(eax, 0x800000);
 			xMOV(r8d, eax);
 			xUMUL(r8);
-			// (R + 1)^2 - X > 2^23 iff X <= R^2 + 2R - 2^23.
-			xLEA(rax, ptr[r8 * 2 + rax - (1 << 23)]);
+			xADD(rax, r8); // R(R + 1)
 			xMOV(r10d, ptr32[rsp + sqrt_raw]);
 			xAND(r10d, 0x7fffff);
 			xOR(r10d, 0x800000);
@@ -1014,12 +1046,24 @@ void GenerateSoftFloatKernels()
 			xADD(r10, r10);
 			sqrt_cap_radicand_ready.SetTarget();
 			xCMP(r10, rax);
-			xForwardJA32 sqrt_cap_unsafe;
-			xMOV(eax, r9d);
+			xForwardJBE8 sqrt_floor;
+			xTEST(ptr32[rsp + sqrt_raw], 0x7fffff);
+			xForwardJZ8 sqrt_floor_power;
+			xMOV(ecx, ptr32[rsp + sqrt_raw]);
+			xXOR(ecx, 0x00800000);
+			xAND(ecx, 0x00ffffff);
+			xMOV64(r10, reinterpret_cast<uptr>(MicroVUSoftFloatTables::sqrt_correction_lookup));
+			xXOR(eax, eax);
+			xBT(ptr32[r10], ecx);
+			xSETB(al);
+			xADD(eax, r9d);
 			xForwardJump32 sqrt_cap_result_ready;
+			sqrt_floor.SetTarget();
+			sqrt_floor_power.SetTarget();
+			xMOV(eax, r9d);
+			xForwardJump32 sqrt_cap_result_ready_from_floor;
 
 			sqrt_cap_extended_input.SetTarget();
-			sqrt_cap_unsafe.SetTarget();
 			xMOV(eax, ptr32[rsp + sqrt_raw]);
 			xAND(eax, 0x7fffff);
 			xOR(eax, 0x800000);
@@ -1070,6 +1114,7 @@ void GenerateSoftFloatKernels()
 			xOR(eax, edx);
 
 			sqrt_cap_result_ready.SetTarget();
+			sqrt_cap_result_ready_from_floor.SetTarget();
 			sqrt_result_ready_from_zero.SetTarget();
 			xMOV(edx, ptr32[rsp + sqrt_result_flags]);
 			xMOV(rbp, ptr64[rsp + sqrt_saved_rbp]);
@@ -1764,6 +1809,12 @@ static void fpuPrepareSoftKernelCall()
 
 static void fpuCommitSoftOverflowUnderflowFlags()
 {
+	// No flags (every inline fast path): clear both causes with one read-modify-write.
+	xTEST(edx, edx);
+	xForwardJNZ8 result_has_flags;
+	xAND(ptr32[&fpuRegs.fcr31], ~(FPUflagO | FPUflagU));
+	xForwardJump8 result_flags_ready_from_none;
+	result_has_flags.SetTarget();
 	xTEST(edx, 1);
 	xForwardJZ8 result_not_overflow;
 	xOR(ptr32[&fpuRegs.fcr31], FPUflagO | FPUflagSO);
@@ -1780,11 +1831,20 @@ static void fpuCommitSoftOverflowUnderflowFlags()
 	xAND(ptr32[&fpuRegs.fcr31], ~FPUflagU);
 	result_flags_ready_from_overflow.SetTarget();
 	result_flags_ready_from_underflow.SetTarget();
+	result_flags_ready_from_none.SetTarget();
 }
 
 template <bool writes_acc>
 static void fpuCommitSoftMaddFlags()
 {
+	// No result flags and no product underflow: only the causes are cleared (U is kept for ACC).
+	xMOV(ecx, r8d);
+	xAND(ecx, 2);
+	xOR(ecx, edx);
+	xForwardJNZ8 madd_has_flags;
+	xAND(ptr32[&fpuRegs.fcr31], writes_acc ? ~FPUflagO : ~(FPUflagO | FPUflagU));
+	xForwardJump8 madd_flags_ready_from_none;
+	madd_has_flags.SetTarget();
 	xTEST(edx, 1);
 	xForwardJZ8 madd_not_overflow;
 	xOR(ptr32[&fpuRegs.fcr31], FPUflagO | FPUflagSO);
@@ -1814,6 +1874,7 @@ static void fpuCommitSoftMaddFlags()
 	xOR(ptr32[&fpuRegs.fcr31], FPUflagSU);
 	madd_product_not_underflow.SetTarget();
 	madd_flags_ready_from_overflow.SetTarget();
+	madd_flags_ready_from_none.SetTarget();
 }
 
 static void fpuCommitSoftDivideInvalidFlags(bool clear_causes)
@@ -1876,8 +1937,8 @@ static void recSoftAddSub(EERecompileInfo info)
 
 
 // eax = Fs raw, edx = Ft raw -> eax = raw PS2 product, edx = overflow(1)/underflow(2) flags, the
-// s_fpuSoftMulExact ABI. The common case is done inline with one 24x24 integer multiply: both
-// exponents non-zero and Ea + Eb - 127 in 1..253 (no zero, underflow, overflow or E=255 result),
+// s_fpuSoftMulExact ABI. A zero (E=0) operand gives the signed zero inline. The common case is done
+// inline with one 24x24 integer multiply: Ea + Eb - 127 in 1..253 (no underflow, overflow or E=255 result),
 // and either the low 16 bits of Ft are zero (no Booth correction at all) or the low 23 product bits
 // are at least 0x8000, where the kernel shows that the PS2 Booth correction cannot reach the kept bits. Then the PS2 result is the
 // truncated product. Everything else calls the kernel through emit_slow_call. Clobbers ecx, r8-r11.
@@ -1933,14 +1994,21 @@ static void fpuEmitSoftMulFast(void (*emit_slow_call)())
 	xOR(eax, edx);
 	xXOR(edx, edx);
 	xForwardJump32 done;
+	// A zero (E=0) operand gives the signed zero without flags, as in the kernel.
 	slow_fs_zero.SetTarget();
 	slow_ft_zero.SetTarget();
+	xMOV(eax, r8d);
+	xXOR(eax, r9d);
+	xAND(eax, 0x80000000);
+	xXOR(edx, edx);
+	xForwardJump32 done_zero;
 	slow_exponent.SetTarget();
 	slow_correction.SetTarget();
 	xMOV(eax, r8d);
 	xMOV(edx, r9d);
 	emit_slow_call();
 	done.SetTarget();
+	done_zero.SetTarget();
 }
 
 // AVX-512 only. eax = a, edx = b -> eax = raw PS2 a + b (or a - b), edx = 0, the

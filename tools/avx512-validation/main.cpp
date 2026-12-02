@@ -1650,6 +1650,89 @@ int main()
 			(unsigned long long)checked);
 	}
 
+	// Closed forms the EE SQRT/DIV kernels use (the same ones as the VU kernels), exhaustively against
+	// PS2Float: SQRT of every mantissa for both exponent parities is floor(sqrt) plus the sqrt
+	// correction bit when the radicand lies above the midpoint q(q+1); 1.0 / b for every divisor
+	// mantissa is the truncated 2^47 / mb plus the reciprocal correction bit.
+	{
+		const auto bit = [](const std::uint64_t* table, u32 i) { return static_cast<u32>((table[i >> 6] >> (i & 63)) & 1); };
+		u64 checked = 0;
+		for (u32 e : {127u, 128u, 1u, 2u, 253u, 254u})
+		{
+			for (u32 m = 0; m < 0x800000; m++)
+			{
+				if (e != 127 && e != 128 && (m & 0xfff) != 0x5a5)
+					continue; // the other exponents only sample: the mantissa math is exponent-free
+				const u32 x = (e << 23) | m;
+				const u64 radicand = static_cast<u64>(m | 0x800000) << ((e & 1) ? 23 : 24);
+				u64 s = static_cast<u64>(std::sqrt(static_cast<double>(radicand)));
+				while (s * s > radicand)
+					s--;
+				while ((s + 1) * (s + 1) <= radicand)
+					s++;
+				u32 model = (((e + 127) >> 1) << 23) | (static_cast<u32>(s) & 0x7fffff);
+				if (m != 0 && radicand > s * (s + 1))
+					model += bit(MicroVUSoftFloatTables::sqrt_correction_lookup, (x ^ 0x800000) & 0xffffff);
+				const u32 oracle = static_cast<u32>(arithmeticOracle(10, x, 0));
+				// The production kernels (both scratch variants), sign bit set every other input.
+				const u32 sx = x | ((m & 1) << 31);
+				const u64 kernel_oracle = arithmeticOracle(10, sx, 0);
+				const u64 kb = baseline.scalar[10](sx, 0, 0, 0, 0), ke = extended.scalar[10](sx, 0, 0, 0, 0);
+				checked++;
+				if (kb != kernel_oracle || ke != kernel_oracle)
+				{
+					std::printf("FAIL EE SQRT kernel %08x: AVX2=%016llx AVX512=%016llx oracle=%016llx\n", sx,
+						(unsigned long long)kb, (unsigned long long)ke, (unsigned long long)kernel_oracle);
+					return 1;
+				}
+				if (model != oracle)
+				{
+					std::printf("FAIL EE SQRT closed form %08x: model=%08x oracle=%08x\n", x, model, oracle);
+					return 1;
+				}
+			}
+		}
+		for (u32 e : {127u, 1u, 126u, 200u, 252u, 253u})
+		{
+			for (u32 m = 0; m < 0x800000; m++)
+			{
+				if (e != 127 && (m & 0xfff) != 0x3c3)
+					continue;
+				const u32 b = (e << 23) | m;
+				u32 q = static_cast<u32>((u64{1} << 47) / (m | 0x800000)) + bit(MicroVUSoftFloatTables::reciprocal_correction_lookup, m);
+				s32 exp = 253 - static_cast<s32>(e);
+				if (q >= (1u << 24))
+				{
+					q >>= 1;
+					exp++;
+				}
+				const u64 model = exp < 1 ? (u64{2} << 32) : ((static_cast<u32>(exp) << 23) | (q & 0x7fffff));
+				const u64 oracle = arithmeticOracle(8, 0x3f800000, b);
+				// The production DIV and DIV cap kernels with +/-1.0 dividends and both divisor signs.
+				const u32 fs = 0x3f800000 | ((m & 1) << 31), ft = b | ((m & 2) << 30);
+				const u64 kernel_oracle = arithmeticOracle(8, fs, ft);
+				for (size_t op : {size_t{8}, size_t{9}})
+				{
+					const u64 kb = baseline.scalar[op](fs, ft, 0, 0, 0), ke = extended.scalar[op](fs, ft, 0, 0, 0);
+					if (kb != kernel_oracle || ke != kernel_oracle)
+					{
+						std::printf("FAIL %s kernel %08x / %08x: AVX2=%016llx AVX512=%016llx oracle=%016llx\n", names[op], fs, ft,
+							(unsigned long long)kb, (unsigned long long)ke, (unsigned long long)kernel_oracle);
+						return 1;
+					}
+				}
+				checked++;
+				if (model != oracle)
+				{
+					std::printf("FAIL EE 1/x closed form %08x: model=%016llx oracle=%016llx\n", b,
+						(unsigned long long)model, (unsigned long long)oracle);
+					return 1;
+				}
+			}
+		}
+		std::printf("PASS EE SQRT and 1/x closed forms and kernels (AVX2, AVX-512; DIV and DIV cap): %llu inputs vs PS2Float (all mantissas)\n", (unsigned long long)checked);
+	}
+
 	// EE FPU ADD/SUB and MADD/MSUB add-stage inline fast path (fpuEmitSoftAddFast, VADDSS {rz-sae})
 	// with the kernel as its slow path, against the kernel alone and, for ADD/SUB and flag-free MADD,
 	// PS2Float Add/Sub. Exponent gaps around the 24/25 cutoff, exponents 0/1/253/254/255, short
