@@ -41,6 +41,9 @@ alignas(16) const u32 sse4_compvals[2][4] = {
 // RDATAPTR (rbp) at its middle (s_vu_soft_hot_base) and emits these operands as [rbp+disp8], 3 bytes
 // shorter than [rbx+disp32]: the VU1 thread is bound by legacy decode, so code bytes are its speed.
 // Everything must stay within -128..+127 of the middle. Needs proper testing.
+// The 128 bytes after that window hold constants used (almost) only by EVEX instructions, whose
+// disp8 is scaled by 16 and still reaches them from rbp: 3 bytes shorter than their old disp32.
+// Slot choice came from perf-weighted operand counts of the hot VU1 blocks in Katamari and MGS3.
 struct alignas(64) VuSoftHotConstants
 {
 	u32 abs[4];
@@ -49,7 +52,7 @@ struct alignas(64) VuSoftHotConstants
 	u32 sign[4];
 	u32 exp_mask[4];
 	u32 max_safe[4];
-	u32 safe_range_biased_max[4];
+	u32 exp_field[4]; // VEX VPAND (MGS3: ~4900 hot sites)
 	u32 max_finite[4];
 	u32 mantissa[4];
 	u32 float_one[4];
@@ -61,8 +64,16 @@ struct alignas(64) VuSoftHotConstants
 	u32 status_current_bits; // PDEP masks of mVUemitSoftSFlagWriteback
 	u32 status_sticky_bits;
 	u32 unused[2];
+	// EVEX-reachable extension (rbp+128 .. rbp+255).
+	u32 safe_range_biased_max[4];
+	u32 exp_field_253[4];
+	u32 exp_255[4];
+	u32 exp_sum_380[4]; // Ea + Eb > 380: the product exponent before normalisation is at least 254.
+	u32 all_ones[4];
+	u32 finite_range_biased_max[4];
+	u32 unused_ext[8];
 };
-static_assert(sizeof(VuSoftHotConstants) == 256);
+static_assert(sizeof(VuSoftHotConstants) == 384);
 alignas(64) static constexpr VuSoftHotConstants s_vu_soft_hot = {
 	{0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff},
 	{0x800000, 0x800000, 0x800000, 0x800000},
@@ -70,7 +81,7 @@ alignas(64) static constexpr VuSoftHotConstants s_vu_soft_hot = {
 	{0x80000000, 0x80000000, 0x80000000, 0x80000000},
 	{0xff, 0xff, 0xff, 0xff},
 	{0x7f7ffffe, 0x7f7ffffe, 0x7f7ffffe, 0x7f7ffffe},
-	{0xfefffffe, 0xfefffffe, 0xfefffffe, 0xfefffffe},
+	{0x7f800000, 0x7f800000, 0x7f800000, 0x7f800000},
 	{0x7f7fffff, 0x7f7fffff, 0x7f7fffff, 0x7f7fffff},
 	{0x7fffff, 0x7fffff, 0x7fffff, 0x7fffff},
 	{0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000},
@@ -82,6 +93,13 @@ alignas(64) static constexpr VuSoftHotConstants s_vu_soft_hot = {
 	0x00031800, // current 0,1,2,3 -> 11,12,16,17
 	0x00c00018, // sticky 0,1,2,3 -> 3,4,22,23
 	{},
+	{0xfefffffe, 0xfefffffe, 0xfefffffe, 0xfefffffe},
+	{0x7e800000, 0x7e800000, 0x7e800000, 0x7e800000},
+	{255, 255, 255, 255},
+	{380, 380, 380, 380},
+	{0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff},
+	{0xfeffffff, 0xfeffffff, 0xfeffffff, 0xfeffffff},
+	{},
 };
 static const void* const s_vu_soft_hot_base = reinterpret_cast<const u8*>(&s_vu_soft_hot) + 128;
 
@@ -91,18 +109,17 @@ static constexpr const u32 (&s_vu_soft_zero)[4] = s_vu_soft_hot.zero;
 static constexpr const u32 (&s_vu_soft_one)[4] = s_vu_soft_hot.one;
 static constexpr const u32 (&s_vu_soft_exp_24)[4] = s_vu_soft_hot.exp_24;
 static constexpr const u32 (&s_vu_soft_exp_33)[4] = s_vu_soft_hot.exp_33;
-alignas(16) static constexpr u32 s_vu_soft_exp_255[4] = {255, 255, 255, 255};
-alignas(16) static constexpr u32 s_vu_soft_all_ones[4] = {0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff};
+static constexpr const u32 (&s_vu_soft_exp_255)[4] = s_vu_soft_hot.exp_255;
+static constexpr const u32 (&s_vu_soft_all_ones)[4] = s_vu_soft_hot.all_ones;
 static constexpr const u32 (&s_vu_soft_sign)[4] = s_vu_soft_hot.sign;
 static constexpr const u32 (&s_vu_soft_abs)[4] = s_vu_soft_hot.abs;
 static constexpr const u32 (&s_vu_soft_max_finite)[4] = s_vu_soft_hot.max_finite;
 static constexpr const u32 (&s_vu_soft_max_safe)[4] = s_vu_soft_hot.max_safe;
-// Ea + Eb > 380: the product exponent before normalisation is at least 254.
-alignas(16) static constexpr u32 s_vu_soft_exp_sum_380[4] = {380, 380, 380, 380};
+static constexpr const u32 (&s_vu_soft_exp_sum_380)[4] = s_vu_soft_hot.exp_sum_380;
 static constexpr const u32 (&s_vu_soft_safe_range_biased_max)[4] = s_vu_soft_hot.safe_range_biased_max;
-alignas(16) static constexpr u32 s_vu_soft_finite_range_biased_max[4] = {0xfeffffff, 0xfeffffff, 0xfeffffff, 0xfeffffff};
-alignas(16) static constexpr u32 s_vu_soft_exp_field[4] = {0x7f800000, 0x7f800000, 0x7f800000, 0x7f800000};
-alignas(16) static constexpr u32 s_vu_soft_exp_field_253[4] = {0x7e800000, 0x7e800000, 0x7e800000, 0x7e800000};
+static constexpr const u32 (&s_vu_soft_finite_range_biased_max)[4] = s_vu_soft_hot.finite_range_biased_max;
+static constexpr const u32 (&s_vu_soft_exp_field)[4] = s_vu_soft_hot.exp_field;
+static constexpr const u32 (&s_vu_soft_exp_field_253)[4] = s_vu_soft_hot.exp_field_253;
 static constexpr const u32 (&s_vu_soft_exp_mask)[4] = s_vu_soft_hot.exp_mask;
 static constexpr const u32 (&s_vu_soft_mantissa)[4] = s_vu_soft_hot.mantissa;
 // PS2 Booth recoding reads only bits -1..15 of the second (Ft) mantissa: with those zero every

@@ -453,13 +453,15 @@ static void mVUemitSoftFlagWriteback(microVU& mVU, int result_offset, VuUpperFma
 	}
 }
 
+// accflag only ever holds the four lane bits (0xf), so the inline paths test and clear it with
+// byte-sized operations (3 bytes shorter than the imm32 forms).
 static void mVUemitUpperInlineSoftAccOverflowWriteback(microVU& mVU, int result_offset)
 {
 	const auto resultPtr = [result_offset](int offset) {
 		return ptr32[rsp + result_offset + offset];
 	};
 
-	xMOV(gprT1, ptr32[&mVU.regs().accflag]);
+	xMOVZX(gprT1, ptr8[&mVU.regs().accflag]); // byte loads after the byte RMWs forward
 	xAND(gprT1, ~static_cast<u32>(_X_Y_Z_W));
 	xMOV(gprT2, resultPtr(offsetof(VuSoftFmacJitResult, acc_overflow_mask)));
 	xAND(gprT2, static_cast<u32>(_X_Y_Z_W));
@@ -482,6 +484,29 @@ static void mVUemitUpperInlinePrepareOperand(const xmm& prepared, const xmm& ope
 		xPSHUF.D(prepared, operand, variant >= 3 ? (variant - 3) * 0x55 : 0);
 	else
 		xMOVAPS(prepared, operand);
+}
+
+// dst = src with the lanes outside the write mask set to 1.0, as one non-destructive BLENDPS instead of
+// MOVAPS + BLENDPS (a plain copy when every lane is written).
+static void mVUemitUpperInlineCopyInactiveOne(microVU& mVU, const xmm& dst, const xmm& src)
+{
+	if (_X_Y_Z_W != 0xf)
+		xBLEND.PS(dst, src, ptr128[s_vu_soft_float_one], (~s_vu_soft_lane_mask[_X_Y_Z_W]) & 0xf);
+	else
+		xMOVAPS(dst, src);
+}
+
+// mVUemitUpperInlinePrepareOperand followed by the inactive-lane 1.0 blend, without the copy in between.
+static void mVUemitUpperInlinePrepareOperandOne(microVU& mVU, const xmm& prepared, const xmm& operand, int variant)
+{
+	if (variant == 0)
+	{
+		mVUemitUpperInlineCopyInactiveOne(mVU, prepared, operand);
+		return;
+	}
+	mVUemitUpperInlinePrepareOperand(prepared, operand, variant);
+	if (_X_Y_Z_W != 0xf)
+		xBLEND.PS(prepared, ptr128[s_vu_soft_float_one], (~s_vu_soft_lane_mask[_X_Y_Z_W]) & 0xf);
 }
 
 static void mVUemitUpperInlineCommitResult(microVU& mVU, const xmm& destination, const xmm& result)
@@ -814,24 +839,33 @@ static void mVUemitUpperInlineAddSubExactResult(microVU& mVU, VuUpperFmacSoftDes
 	std::optional<xForwardJump32> stackless_add_result_failed;
 	if (use_stackless_add)
 	{
-		xMOVAPS(native_source, source);
-		xMOVAPS(native_operand, operand);
+		// Build each value straight from its input (non-destructive VEX forms): the first operation reads
+		// the input register, later ones the native copy, and only an untouched value needs a MOVAPS.
+		const auto from = [](bool& started, const xmm& input, const xmm& native) -> const xmm& {
+			const bool first = !started;
+			started = true;
+			return first ? input : native;
+		};
+		bool source_started = false, operand_started = false;
 		const int scalar_lane = _X ? 0 : (_Y ? 1 : (_Z ? 2 : 3));
+		const bool blend_inactive = _X_Y_Z_W != 0xf && !_XYZW_SS;
+		const u8 inactive_mask = (~s_vu_soft_lane_mask[_X_Y_Z_W]) & 0xf;
 		if (_XYZW_SS)
-			xPSHUF.D(native_source, native_source, scalar_lane * 0x55);
+			xPSHUF.D(native_source, from(source_started, source, native_source), scalar_lane * 0x55);
+		if (blend_inactive)
+			xBLEND.PS(native_source, from(source_started, source, native_source), ptr128[s_vu_soft_float_one], inactive_mask);
+		if (!source_started)
+			xMOVAPS(native_source, source);
 		if (variant != 0)
-			xPSHUF.D(native_operand, native_operand, variant >= 3 ? (variant - 3) * 0x55 : 0);
+			xPSHUF.D(native_operand, from(operand_started, operand, native_operand), variant >= 3 ? (variant - 3) * 0x55 : 0);
 		else if (_XYZW_SS)
-			xPSHUF.D(native_operand, native_operand, scalar_lane * 0x55);
+			xPSHUF.D(native_operand, from(operand_started, operand, native_operand), scalar_lane * 0x55);
 		if (op.IsKind(VuUpperFmacSoftKind::Sub))
-			xPXOR(native_operand, ptr128[s_vu_soft_sign]);
-		if (_X_Y_Z_W != 0xf && !_XYZW_SS)
-		{
-			const u8 native_active_mask = s_vu_soft_lane_mask[_X_Y_Z_W];
-			const u8 inactive_mask = (~native_active_mask) & 0xf;
-			xBLEND.PS(native_source, ptr128[s_vu_soft_float_one], inactive_mask);
-			xBLEND.PS(native_operand, ptr128[s_vu_soft_float_one], inactive_mask);
-		}
+			xPXOR(native_operand, from(operand_started, operand, native_operand), ptr128[s_vu_soft_sign]);
+		if (blend_inactive)
+			xBLEND.PS(native_operand, from(operand_started, operand, native_operand), ptr128[s_vu_soft_float_one], inactive_mask);
+		if (!operand_started)
+			xMOVAPS(native_operand, operand);
 
 		// DAZ already canonicalizes PS2-zero inputs for host arithmetic. Raw
 		// exponent extraction remains necessary for the PS2 alignment rule.
@@ -893,8 +927,7 @@ static void mVUemitUpperInlineAddSubExactResult(microVU& mVU, VuUpperFmacSoftDes
 		mVUemitUpperSoftAddSubPretruncate(native_source, native_operand, work, shift_mask, native_guard);
 		if (use_stackless_scalar_flags)
 		{
-			xMOVAPS(shift_mask, native_operand);
-			xPXOR(shift_mask, ptr128[s_vu_soft_sign]);
+			xPXOR(shift_mask, native_operand, ptr128[s_vu_soft_sign]);
 			xPCMP.EQD(shift_mask, native_source);
 		}
 
@@ -931,7 +964,7 @@ static void mVUemitUpperInlineAddSubExactResult(microVU& mVU, VuUpperFmacSoftDes
 		else
 			xBLEND.PS(destination, native_source, s_vu_soft_lane_mask[_X_Y_Z_W]);
 		if (op.WritesAcc())
-			xAND(ptr32[&mVU.regs().accflag], ~static_cast<u32>(_X_Y_Z_W));
+			xAND(ptr8[&mVU.regs().accflag], static_cast<u8>(~_X_Y_Z_W));
 		if (use_stackless_scalar_flags)
 		{
 			constexpr sptr scalar_result_offset = 0;
@@ -1139,7 +1172,7 @@ static void mVUemitUpperInlineAddSubExactResult(microVU& mVU, VuUpperFmacSoftDes
 			mVUemitSoftFastFlagWriteback(mVU, op, true, false);
 		}
 		if (op.WritesAcc())
-			xAND(ptr32[&mVU.regs().accflag], ~static_cast<u32>(_X_Y_Z_W));
+			xAND(ptr8[&mVU.regs().accflag], static_cast<u8>(~_X_Y_Z_W));
 		mVUemitUpperSoftStackFree(stack_size);
 		// Repair edges (cold): the shared lane kernel, then the generic flag writeback.
 		mVUColdSection repair_cold(mVU);
@@ -3344,7 +3377,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 			xLDMXCSR(ptr32[mVU.index == 0 ? &EmuConfig.Cpu.VU0FPCR.bitmask : &EmuConfig.Cpu.VU1FPCR.bitmask]);
 		mVUemitUpperInlineCommitResult(mVU, destination, native_product);
 		if (op.WritesAcc())
-			xAND(ptr32[&mVU.regs().accflag], ~static_cast<u32>(_X_Y_Z_W));
+			xAND(ptr8[&mVU.regs().accflag], static_cast<u8>(~_X_Y_Z_W));
 		mVUemitSoftProfileCount(AVX512Profile::VuMulStacklessDone);
 		// Everything after the stackless success (the stack fast path, the outlined kernel call)
 		// is the slow path from here on.
@@ -3720,7 +3753,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 		mVUemitUpperInlineCommitResult(mVU, destination, native_product);
 
 		if (op.WritesAcc())
-			xAND(ptr32[&mVU.regs().accflag], ~static_cast<u32>(_X_Y_Z_W));
+			xAND(ptr8[&mVU.regs().accflag], static_cast<u8>(~_X_Y_Z_W));
 		if (mFLAG.doFlag || needs_status_flags)
 		{
 			// One table index from the sign and zero lane masks gives both the MAC nibbles and Z/S.
@@ -3892,7 +3925,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 	{
 		if (switch_native_mxcsr)
 			xLDMXCSR(ptr32[&s_vu_soft_truncate_daz_ftz_mxcsr]);
-		xTEST(ptr32[&mVU.regs().accflag], _X_Y_Z_W);
+		xTEST(ptr8[&mVU.regs().accflag], _X_Y_Z_W);
 		xForwardJNZ32 stackless_acc_overflow_failed;
 		if (use_avx512_stackless_masks)
 		{
@@ -3903,14 +3936,13 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xVMOVDQA32(xmm18, ptr128[s_vu_soft_borrow_limit]);
 		}
 
-		xMOVAPS(native_product, source);
-		if (!use_identity_stackless_madd)
+		if (use_identity_stackless_madd)
+			mVUemitUpperInlineCopyInactiveOne(mVU, native_product, source);
+		else
 		{
+			xMOVAPS(native_product, source);
 			mVUemitUpperInlinePrepareOperand(native_operand, operand, variant);
 		}
-		if (use_identity_stackless_madd && _X_Y_Z_W != 0xf)
-			xBLEND.PS(native_product, ptr128[s_vu_soft_float_one],
-				(~s_vu_soft_lane_mask[_X_Y_Z_W]) & 0xf);
 		std::optional<xForwardJump32> stackless_input_failed;
 		const bool prepare_product_before_booth = native_ps2_zero && !use_identity_stackless_madd;
 		if (prepare_product_before_booth)
@@ -4079,10 +4111,10 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		if (op.IsKind(VuUpperFmacSoftKind::Msub))
 			xPXOR(native_product, ptr128[s_vu_soft_sign]);
 
-		xMOVAPS(native_operand, accumulator);
-		if (use_identity_stackless_madd && _X_Y_Z_W != 0xf)
-			xBLEND.PS(native_operand, ptr128[s_vu_soft_float_one],
-				(~s_vu_soft_lane_mask[_X_Y_Z_W]) & 0xf);
+		if (use_identity_stackless_madd)
+			mVUemitUpperInlineCopyInactiveOne(mVU, native_operand, accumulator);
+		else
+			xMOVAPS(native_operand, accumulator);
 		xPAND(native_work, native_operand, ptr128[s_vu_soft_exp_field]);
 		if (!accumulator_nonextended)
 		{
@@ -4241,7 +4273,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xLDMXCSR(ptr32[&s_vu_soft_truncate_daz_ftz_mxcsr]);
 		const xmm compact_domain = use_k ? xEmptyReg : mVU.regAlloc->allocReg();
 
-		xTEST(ptr32[&mVU.regs().accflag], 0xf);
+		xTEST(ptr8[&mVU.regs().accflag], 0xf);
 		xForwardJNZ32 compact_acc_overflow_failed;
 		xMOVAPS(native_product, source);
 		xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
@@ -4376,7 +4408,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		if (switch_native_mxcsr)
 			xLDMXCSR(ptr32[&s_vu_soft_truncate_daz_ftz_mxcsr]);
 
-		xTEST(ptr32[&mVU.regs().accflag], 0xf);
+		xTEST(ptr8[&mVU.regs().accflag], 0xf);
 		xForwardJNZ32 register_acc_overflow_failed;
 		std::optional<xForwardJump32> register_input_failed;
 		std::optional<xForwardJump32> register_corrected_product_failed;
@@ -4396,15 +4428,8 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		std::optional<xForwardJump32> ss_direct;
 		if (use_k && _XYZW_SS)
 			ss_direct.emplace();
-		xMOVAPS(native_product, source);
-		mVUemitUpperInlinePrepareOperand(native_operand, operand, variant);
-		if (_X_Y_Z_W != 0xf)
-		{
-			xBLEND.PS(native_product, ptr128[s_vu_soft_float_one],
-				(~s_vu_soft_lane_mask[_X_Y_Z_W]) & 0xf);
-			xBLEND.PS(native_operand, ptr128[s_vu_soft_float_one],
-				(~s_vu_soft_lane_mask[_X_Y_Z_W]) & 0xf);
-		}
+		mVUemitUpperInlineCopyInactiveOne(mVU, native_product, source);
+		mVUemitUpperInlinePrepareOperandOne(mVU, native_operand, operand, variant);
 		const bool operand_is_vf0_one = variant == 6 && _Ft_ == 0;
 		if (_X_Y_Z_W != 0xf && !use_k)
 		{
@@ -4755,7 +4780,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		xForwardJNZ32 register_result_failed;
 		mVUemitUpperInlineCommitResult(mVU, destination, native_product);
 		if (op.WritesAcc())
-			xAND(ptr32[&mVU.regs().accflag], ~static_cast<u32>(_X_Y_Z_W));
+			xAND(ptr8[&mVU.regs().accflag], static_cast<u8>(~_X_Y_Z_W));
 		if (mFLAG.doFlag || needs_status_flags)
 		{
 			// MAC and Z/S of the active lanes from one table index. The zero lanes (native_invalid
@@ -4805,13 +4830,8 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 				register_corrected_product_failed->SetTarget();
 				register_corrected_product_failed.reset();
 			}
-			xMOVAPS(native_product, source);
-			mVUemitUpperInlinePrepareOperand(native_operand, operand, variant);
-			if (_X_Y_Z_W != 0xf)
-			{
-				xBLEND.PS(native_product, ptr128[s_vu_soft_float_one], (~s_vu_soft_lane_mask[_X_Y_Z_W]) & 0xf);
-				xBLEND.PS(native_operand, ptr128[s_vu_soft_float_one], (~s_vu_soft_lane_mask[_X_Y_Z_W]) & 0xf);
-			}
+			mVUemitUpperInlineCopyInactiveOne(mVU, native_product, source);
+			mVUemitUpperInlinePrepareOperandOne(mVU, native_operand, operand, variant);
 			xPAND(native_power, native_product, ptr128[s_vu_soft_abs]);
 			xPAND(native_work, native_operand, ptr128[s_vu_soft_abs]);
 			xVPCMPD(k2, native_power, ptr128[s_vu_soft_max_finite], 6); // Fs E=255
@@ -5019,7 +5039,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xPADD.D(native_product, native_power);
 			mVUemitUpperInlineCommitResult(mVU, destination, native_product);
 			if (op.WritesAcc())
-				xAND(ptr32[&mVU.regs().accflag], ~static_cast<u32>(_X_Y_Z_W));
+				xAND(ptr8[&mVU.regs().accflag], static_cast<u8>(~_X_Y_Z_W));
 			if (mFLAG.doFlag || needs_status_flags)
 			{
 				xMOVMSKPS(eax, native_product);
@@ -5076,7 +5096,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		xLEA(rax, ptr[rsp + exact_vector_source]);
 		xLEA(rdx, ptr[rsp + exact_vector_operand]);
 		xLEA(rcx, ptr[rsp + exact_vector_accumulator]);
-		xMOV(r8d, ptr32[&mVU.regs().accflag]);
+		xMOVZX(r8d, ptr8[&mVU.regs().accflag]);
 		xLEA(r9, ptr[rsp + result_offset]);
 		xMOV(r10d, _X_Y_Z_W);
 		mVUemitSoftProfileCount(AVX512Profile::VuMaddExactVectorCall);
@@ -5146,7 +5166,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xMOV(ptr32[rsp + operand_values + lane * 4], eax);
 	}
 
-	xMOV(eax, ptr32[&mVU.regs().accflag]);
+	xMOVZX(eax, ptr8[&mVU.regs().accflag]);
 	xMOV(ptr32[rsp + incoming_acc_overflow], eax);
 
 	if (variant != 0)
