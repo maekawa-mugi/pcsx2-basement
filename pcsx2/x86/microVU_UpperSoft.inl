@@ -3383,7 +3383,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 		xMOVMSKPS(edx, native_work);
 		xAND(edx, ecx);
 		xCMP(edx, ecx);
-		xForwardJNE32 stackless_mul_booth_failed;
+		xForwardJNE32 stackless_mul_booth_kernel;
 		xPXOR(native_invalid, native_invalid);
 		if (variant != 0)
 		{
@@ -3410,6 +3410,24 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 				stackless_mul_table_lane_ready.SetTarget();
 			}
 		}
+		xForwardJump32 stackless_mul_correction_ready;
+		// Lanes whose Fs mantissa is not zero need the Booth kernel. This used to fail the whole
+		// stackless attempt and redo the MUL on the stack-based fast path before calling it (MGS3: ~45M
+		// MULs per 40 s); the kernel only needs 48 aligned bytes of stack. It preserves XMM0-15 and r8/r9.
+		// Needs proper testing in games (harness: inline_tests).
+		stackless_mul_booth_kernel.SetTarget();
+		xSUB(rsp, 48);
+		xMOVAPS(ptr128[rsp], source);
+		xMOVAPS(ptr128[rsp + 16], native_operand);
+		xMOV(r10d, ecx);
+		xMOV(rax, rsp);
+		xLEA(rdx, ptr[rsp + 16]);
+		xLEA(rcx, ptr[rsp + 32]);
+		mVUemitSoftProfileCount(AVX512Profile::VuMulBoothCall);
+		xCALL(mVU.softMulBoothPacked);
+		xMOVAPS(native_invalid, ptr128[rsp + 32]);
+		xADD(rsp, 48);
+		stackless_mul_correction_ready.SetTarget();
 		if (!native_ps2_zero)
 			xMUL.PS(native_product, native_operand);
 		// A host product saturated to FLT_MAX by RZ overflow must not reach the
@@ -3463,7 +3481,6 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 		// is the slow path from here on.
 		cold_tail.emplace(mVU, "mul_after_stackless");
 
-		stackless_mul_booth_failed.SetTarget();
 		stackless_mul_saturated_before_correction.SetTarget();
 		stackless_mul_result_failed.SetTarget();
 		if (switch_native_mxcsr)
