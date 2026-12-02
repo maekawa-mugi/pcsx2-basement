@@ -689,7 +689,7 @@ mVUop(mVU_OPMULA)
 	{
 		if (CHECK_VU_SOFT(mVU.index))
 		{
-			mVU.regAlloc->flushCallerSavedGPRs();
+			mVU.regAlloc->flushSoftFloatClobberedGPRs();
 			const xmm& source = mVU.regAlloc->allocReg(_Fs_, 0, 0xf);
 			const xmm& operand = mVU.regAlloc->allocReg(_Ft_, 0, 0xf);
 			xPSHUF.D(source, source, 0xC9); // WXZY
@@ -733,7 +733,7 @@ mVUop(mVU_OPMSUB)
 	{
 		if (CHECK_VU_SOFT(mVU.index))
 		{
-			mVU.regAlloc->flushCallerSavedGPRs();
+			mVU.regAlloc->flushSoftFloatClobberedGPRs();
 			const xmm& source = mVU.regAlloc->allocReg(_Fs_, 0, 0xf);
 			const xmm& operand = mVU.regAlloc->allocReg(_Ft_, 0, 0xf);
 			xPSHUF.D(source, source, 0xC9); // WXZY

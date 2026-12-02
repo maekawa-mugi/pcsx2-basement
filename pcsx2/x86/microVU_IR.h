@@ -621,6 +621,14 @@ protected:
 		if (regAllocCOP2)
 			return _allocX86reg(X86TYPE_VIREG, vireg, MODE_COP2);
 
+		// rsi/rdi first: the soft-float FMAC and divider code leaves them alone (see
+		// flushSoftFloatClobberedGPRs), so VIs there survive those instructions.
+		static constexpr int preferred[] = {6 /*rsi*/, 7 /*rdi*/};
+		for (const int i : preferred)
+		{
+			if (i < gprTotal && gprMap[i].usable && !gprMap[i].isNeeded && (gprMap[i].VIreg < 0))
+				return i;
+		}
 		for (int i = 0; i < gprTotal; i++)
 		{
 			if (gprMap[i].usable && !gprMap[i].isNeeded && (gprMap[i].VIreg < 0))
@@ -867,6 +875,21 @@ public:
 		for (int i = 0; i < gprTotal; i++)
 		{
 			if (!xRegister32::IsCallerSaved(i))
+				continue;
+
+			writeBackReg(xRegister32(i), true);
+			clearGPR(i);
+		}
+	}
+
+	// The soft-float FMAC/DIV code and its kernels clobber rax, rcx, rdx and r8-r11 but never rsi/rdi
+	// (the divider kernels that use them save them). Flushing all caller-saved GPRs before every soft
+	// FMAC (rsi/rdi are caller-saved on SysV) threw away every cached VI. Needs proper testing.
+	void flushSoftFloatClobberedGPRs()
+	{
+		for (int i = 0; i < gprTotal; i++)
+		{
+			if (!xRegister32::IsCallerSaved(i) || i == 6 /*rsi*/ || i == 7 /*rdi*/)
 				continue;
 
 			writeBackReg(xRegister32(i), true);

@@ -4678,14 +4678,12 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		std::optional<xForwardJump32> register_corrected_product_failed;
 		std::optional<xForwardJump32> ss_direct;
 		const bool operand_is_vf0_one = variant == 6 && _Ft_ == 0;
-		// Single-lane MADDs mostly have an E=255 input (Katamari: 99%), so they go straight to the E=255
-		// retry (which also handles unscaled lanes) instead of failing this attempt first. MGS3's never
-		// do, but sending those through the register path instead measured no faster.
-		if (use_k && _XYZW_SS)
-		{
-			mVUemitSoftProfileCount(AVX512Profile::VuMaddRetryFromSS);
+		// Single-lane MADDs with an E=255 Fs, Ft or ACC go straight to the retry: 99% of Katamari's do.
+		// MGS3's (~56M per 40 s) never do, and the register path costs them 2.3% fewer MTVU instructions
+		// per frame than the retry; the check costs Katamari ~0.5%.
+		const bool ss_check_inputs = use_k && _XYZW_SS && !operand_is_vf0_one;
+		if (use_k && _XYZW_SS && operand_is_vf0_one)
 			ss_direct.emplace();
-		}
 		mVUemitUpperInlineCopyInactiveOne(mVU, native_product, source);
 		mVUemitUpperInlinePrepareOperandOne(mVU, native_operand, operand, variant);
 		if (_X_Y_Z_W != 0xf && !use_k)
@@ -4699,6 +4697,19 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			// PS2 zeros; values above the largest finite encoding require exact fallback.
 			xPAND(native_power, native_product, ptr128[s_vu_soft_abs]);
 			xPAND(native_work, native_operand, ptr128[s_vu_soft_abs]);
+			if (ss_check_inputs)
+			{
+				// Inactive input lanes hold 1.0; the ACC is masked to the written lane.
+				xMOV(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
+				xKMOVW(k5, eax);
+				xPAND(native_invalid, accumulator, ptr128[s_vu_soft_abs]);
+				xVPCMPD(k6, native_invalid, ptr128[s_vu_soft_max_finite], 6, k5);
+				xVPCMPD(k5, native_power, ptr128[s_vu_soft_max_finite], 6);
+				xKORW(k6, k6, k5);
+				xVPCMPD(k5, native_work, ptr128[s_vu_soft_max_finite], 6);
+				xKORTESTW(k6, k5);
+				ss_direct.emplace(Jcc_NotZero);
+			}
 			xPMIN.UD(native_power, native_work);
 			std::optional<xForwardJump32> booth_needed;
 			if (use_k)
@@ -5778,7 +5789,7 @@ static void mVUemitUpperSoftExact(microVU& mVU, VuUpperFmacSoftDescriptor op)
 		return;
 	}
 	mVUemitSoftProfileCount(op.IsKind(VuUpperFmacSoftKind::Mul) ? AVX512Profile::VuMul : AVX512Profile::VuMadd);
-	mVU.regAlloc->flushCallerSavedGPRs();
+	mVU.regAlloc->flushSoftFloatClobberedGPRs();
 	const int variant = op.OperandVariant();
 	const xmm& source = mVU.regAlloc->allocReg(_Fs_);
 	xmm operand;

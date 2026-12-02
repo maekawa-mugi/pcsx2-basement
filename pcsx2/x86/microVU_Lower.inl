@@ -889,7 +889,7 @@ static void mVUGenerateLowerRsqrtSoftExactKernel(microVU& mVU)
 
 static void mVUemitLowerUnarySoftExact(microVU& mVU, const void* kernel)
 {
-	mVU.regAlloc->flushCallerSavedGPRs();
+	mVU.regAlloc->flushSoftFloatClobberedGPRs();
 	const xmm& ft = mVU.regAlloc->allocReg(_Ft_);
 	mVUemitExtractLane(eax, ft, _Ftf_);
 	xCALL(kernel);
@@ -905,7 +905,7 @@ static void mVUemitLowerDivSoftExact(microVU& mVU)
 		return;
 	}
 
-	mVU.regAlloc->flushCallerSavedGPRs();
+	mVU.regAlloc->flushSoftFloatClobberedGPRs();
 	const xmm& fs = mVU.regAlloc->allocReg(_Fs_);
 	const xmm& ft = mVU.regAlloc->allocReg(_Ft_);
 	mVUemitExtractLane(eax, fs, _Fsf_);
@@ -919,7 +919,7 @@ static void mVUemitLowerDivSoftExact(microVU& mVU)
 
 static void mVUemitLowerRsqrtSoftExact(microVU& mVU)
 {
-	mVU.regAlloc->flushCallerSavedGPRs();
+	mVU.regAlloc->flushSoftFloatClobberedGPRs();
 	const xmm& fs = mVU.regAlloc->allocReg(_Fs_);
 	const xmm& ft = mVU.regAlloc->allocReg(_Ft_);
 	mVUemitExtractLane(eax, fs, _Fsf_);
@@ -934,7 +934,7 @@ static void mVUemitLowerRsqrtSoftExact(microVU& mVU)
 static void mVUemitLowerPSoftExact(microVU& mVU, const void* first_kernel,
 	const void* second_kernel = nullptr)
 {
-	mVU.regAlloc->flushCallerSavedGPRs();
+	mVU.regAlloc->flushSoftFloatClobberedGPRs();
 	const xmm& fs = mVU.regAlloc->allocReg(_Fs_);
 	mVUemitExtractLane(eax, fs, _Fsf_);
 	xCALL(first_kernel);
