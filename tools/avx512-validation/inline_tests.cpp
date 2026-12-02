@@ -4,6 +4,7 @@
 // exact path of the same emitter.
 #include "common/emitter/x86emitter.h"
 #include "common/FPControl.h"
+#include "common/Perf.h"
 #include "pcsx2/x86/AVX512Profile.h"
 #include "pcsx2/x86/SoftFloatEmitter.h"
 #include "pcsx2/x86/microVU_SoftFloat.h"
@@ -23,6 +24,14 @@
 #include "oracle.h"
 
 using namespace x86Emitter;
+
+// The generated soft-float code names its cold sections for perf; the harness registers nothing.
+namespace Perf
+{
+	Group vu0("VU0");
+	Group vu1("VU1");
+	void Group::Register(const void*, size_t, const char*) {}
+} // namespace Perf
 
 // The production profile is compiled in but disabled for these tests.
 namespace AVX512Profile

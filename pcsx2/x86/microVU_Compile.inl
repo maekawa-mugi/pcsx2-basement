@@ -728,14 +728,6 @@ public:
 		}();
 		if (m_owner && !disabled && mVU.coldNext)
 			mVU.coldPtr = mVU.coldNext;
-		m_begin = m_owner ? mVU.coldPtr : nullptr;
-	}
-	// Names the cold code of this compile for perf (VU1_cold / VU0_cold).
-	void RegisterPerf() const
-	{
-		if (m_begin && m_mVU.coldPtr > m_begin)
-			(m_mVU.index ? Perf::vu1 : Perf::vu0).Register(m_begin, static_cast<size_t>(m_mVU.coldPtr - m_begin),
-				m_mVU.index ? "VU1_cold" : "VU0_cold");
 	}
 	~mVUColdRegionScope()
 	{
@@ -749,7 +741,6 @@ public:
 private:
 	microVU& m_mVU;
 	bool m_owner;
-	u8* m_begin = nullptr;
 };
 
 void* mVUcompile(microVU& mVU, u32 startPC, uptr pState)
@@ -1081,7 +1072,6 @@ perf_and_return:
 	mVU.regAlloc->profileBlock = nullptr;
 	mVUcountCompile(mVU, AVX512Profile::Vu1CompileBlock);
 	mVUcountCompile(mVU, AVX512Profile::Vu1CompileBytes, static_cast<u64>(x86Ptr - thisPtr));
-	cold_region_scope.RegisterPerf();
 #ifndef mVUprofileProg
 	mVU.profiler.block = nullptr;
 #endif

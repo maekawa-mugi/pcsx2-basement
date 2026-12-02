@@ -18,21 +18,49 @@ static void mVUemitUpperSoftStackFree(int size)
 // cache's cold region, so the hot path falls through without a taken jump and the slow paths no longer
 // dilute the instruction stream: the VU1 thread is bound by legacy decode, i.e. by the bytes it fetches.
 // Otherwise (macro mode, nested scopes) the code stays inline behind a jump. Needs proper testing.
+// Cold-region ranges registered after their enclosing section so that perf attributes them to their own
+// name (later registrations win where ranges overlap).
+struct mVUColdNestedRange
+{
+	u8* begin;
+	size_t size;
+	const char* name;
+};
+static thread_local std::vector<mVUColdNestedRange> s_mVUColdNested;
+
+static void mVURegisterColdPerf(const microVU& mVU, const void* begin, size_t size, const char* name)
+{
+	if (!size)
+		return;
+	char symbol[64];
+	std::snprintf(symbol, sizeof(symbol), "cold_%s", name);
+	(mVU.index ? Perf::vu1 : Perf::vu0).Register(begin, size, symbol);
+}
+
+static bool mVUInColdRegion(const microVU& mVU, const u8* ptr)
+{
+	return mVU.coldStart && ptr >= mVU.coldStart && ptr < mVU.coldEnd;
+}
+
 class mVUColdSection
 {
 public:
-	explicit mVUColdSection(microVU& mVU)
+	// `name` labels the section for perf (VU1_cold_<name>), so profiles rank the slow paths.
+	explicit mVUColdSection(microVU& mVU, const char* name = "misc")
 		: m_mVU(mVU)
 		, m_hot(xGetPtr())
+		, m_name(name)
 	{
 		if (mVU.coldPtr)
 		{
+			m_begin = mVU.coldPtr;
 			xSetPtr(mVU.coldPtr);
 			mVU.coldPtr = nullptr; // nested sections stay inline in the cold region
 		}
 		else
 		{
 			m_skip.emplace();
+			m_begin = xGetPtr();
 		}
 	}
 	mVUColdSection(const mVUColdSection&) = delete;
@@ -41,10 +69,17 @@ public:
 	{
 		if (m_skip.has_value())
 		{
+			// Nested inside a cold section: registered after the enclosing one, so it wins in perf.
+			if (mVUInColdRegion(m_mVU, m_begin))
+				s_mVUColdNested.push_back({m_begin, static_cast<size_t>(xGetPtr() - m_begin), m_name});
 			m_skip->SetTarget();
 			return;
 		}
 		xJMP(m_hot);
+		mVURegisterColdPerf(m_mVU, m_begin, static_cast<size_t>(xGetPtr() - m_begin), m_name);
+		for (const mVUColdNestedRange& nested : s_mVUColdNested)
+			mVURegisterColdPerf(m_mVU, nested.begin, nested.size, nested.name);
+		s_mVUColdNested.clear();
 		m_mVU.coldPtr = xGetPtr();
 		xSetPtr(m_hot);
 	}
@@ -52,7 +87,31 @@ public:
 private:
 	microVU& m_mVU;
 	u8* m_hot;
+	u8* m_begin = nullptr;
+	const char* m_name;
 	std::optional<xForwardJump32> m_skip;
+};
+
+// Names an already-cold stretch of code for perf without emitting anything (no-op outside the cold region).
+class mVUColdPerfRange
+{
+public:
+	mVUColdPerfRange(microVU& mVU, const char* name)
+		: m_mVU(mVU)
+		, m_begin(xGetPtr())
+		, m_name(name)
+	{
+	}
+	~mVUColdPerfRange()
+	{
+		if (mVUInColdRegion(m_mVU, m_begin) && xGetPtr() > m_begin)
+			s_mVUColdNested.push_back({m_begin, static_cast<size_t>(xGetPtr() - m_begin), m_name});
+	}
+
+private:
+	microVU& m_mVU;
+	u8* m_begin;
+	const char* m_name;
 };
 
 static constexpr int VU_SOFT_ADD_REPAIR_SOURCE = (sizeof(VuSoftFmacJitResult) + 15) & ~15;
@@ -1175,7 +1234,7 @@ static void mVUemitUpperInlineAddSubExactResult(microVU& mVU, VuUpperFmacSoftDes
 			xAND(ptr8[&mVU.regs().accflag], static_cast<u8>(~_X_Y_Z_W));
 		mVUemitUpperSoftStackFree(stack_size);
 		// Repair edges (cold): the shared lane kernel, then the generic flag writeback.
-		mVUColdSection repair_cold(mVU);
+		mVUColdSection repair_cold(mVU, "add_repair");
 		std::optional<xForwardJump32> result_repair_mask_ready;
 		if (use_repair_from_result.has_value())
 		{
@@ -3294,7 +3353,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 			stackless_mul_low_half_needs_no_correction->SetTarget();
 		if (!native_ps2_zero)
 			xMUL.PS(native_product, native_operand);
-		std::optional<mVUColdSection> stackless_mul_correction(std::in_place, mVU);
+		std::optional<mVUColdSection> stackless_mul_correction(std::in_place, mVU, "mul_stackless_booth");
 		stackless_mul_needs_correction.SetTarget();
 		xMOV(ecx, s_vu_soft_lane_mask[_X_Y_Z_W]);
 		xXOR(ecx, eax); // Active Booth-correction lanes.
@@ -3381,7 +3440,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 		mVUemitSoftProfileCount(AVX512Profile::VuMulStacklessDone);
 		// Everything after the stackless success (the stack fast path, the outlined kernel call)
 		// is the slow path from here on.
-		cold_tail.emplace(mVU);
+		cold_tail.emplace(mVU, "mul_after_stackless");
 
 		stackless_mul_booth_failed.SetTarget();
 		stackless_mul_saturated_before_correction.SetTarget();
@@ -3537,7 +3596,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 			xPXOR(native_work, native_work);
 			xMOVAPS(ptr128[rsp + fast_rebias], native_work);
 			{
-				mVUColdSection extended_inputs_cold(mVU);
+				mVUColdSection extended_inputs_cold(mVU, "mul_e255");
 				extended_inputs.SetTarget();
 				xVPTERNLOGD(native_invalid, native_invalid, native_invalid, 0xff, k2, true);
 				xVPTERNLOGD(native_work, native_work, native_work, 0xff, k3, true);
@@ -3564,7 +3623,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 			xForwardJNZ32 fast_product_needs_booth_correction;
 			xMUL.PS(native_product, native_operand);
 			{
-				mVUColdSection fast_booth_cold(mVU);
+				mVUColdSection fast_booth_cold(mVU, "mul_fast_booth");
 				fast_product_needs_booth_correction.SetTarget();
 				xMOVAPS(ptr128[rsp + fast_source], native_product);
 				xMOVAPS(ptr128[rsp + fast_operand], native_operand);
@@ -3631,7 +3690,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 			xForwardJNZ32 extended_inputs;
 			xPXOR(native_work, native_work);
 			xMOVAPS(ptr128[rsp + fast_rebias], native_work);
-			std::optional<mVUColdSection> extended_inputs_cold(std::in_place, mVU);
+			std::optional<mVUColdSection> extended_inputs_cold(std::in_place, mVU, "mul_e255");
 			extended_inputs.SetTarget();
 			xPAND(native_invalid, ptr128[s_vu_soft_hidden_bit]);
 			xPAND(native_work, ptr128[s_vu_soft_hidden_bit]);
@@ -3677,7 +3736,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 				xForwardJNZ32 fast_product_needs_booth_correction;
 				xMOVAPS(native_product, ptr128[rsp + fast_source]);
 				xMUL.PS(native_product, ptr128[rsp + fast_operand]);
-				std::optional<mVUColdSection> fast_booth_cold(std::in_place, mVU);
+				std::optional<mVUColdSection> fast_booth_cold(std::in_place, mVU, "mul_fast_booth");
 				fast_product_needs_booth_correction.SetTarget();
 				emit_fast_booth_body();
 				fast_booth_cold.reset(); // back right after the uncorrected MUL above
@@ -3771,7 +3830,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 		if (cold_tail.has_value())
 			fast_normal_finished.emplace();
 		else
-			cold_tail.emplace(mVU);
+			cold_tail.emplace(mVU, "mul_after_fast");
 
 		std::optional<xForwardJump32> input_histogram_join;
 		if (fast_input_failed.has_value() && AVX512Profile::Enabled())
@@ -4237,7 +4296,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		mVUemitSoftProfileCount(AVX512Profile::VuMaddStacklessDone);
 		// Everything after the stackless success (the compact/register paths, the kernels) is the
 		// slow path from here on.
-		cold_tail.emplace(mVU);
+		cold_tail.emplace(mVU, "madd_after_stackless");
 
 		stackless_acc_overflow_failed.SetTarget();
 		if (stackless_input_failed.has_value())
@@ -4383,7 +4442,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		if (cold_tail.has_value())
 			compact_common_finished.emplace();
 		else
-			cold_tail.emplace(mVU);
+			cold_tail.emplace(mVU, "madd_after_compact");
 
 		compact_acc_overflow_failed.SetTarget();
 		compact_domain_failed.SetTarget();
@@ -4408,7 +4467,11 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		if (switch_native_mxcsr)
 			xLDMXCSR(ptr32[&s_vu_soft_truncate_daz_ftz_mxcsr]);
 
-		xTEST(ptr8[&mVU.regs().accflag], 0xf);
+		// Only the written lanes matter: their results clear just their own accflag bits below, and an
+		// overflowed ACC lane the instruction does not write is neither read nor changed. Testing all four
+		// sent every MADD to the exact kernel while any other lane of ACC stayed overflowed (Katamari:
+		// ~20M per 40 s).
+		xTEST(ptr8[&mVU.regs().accflag], _X_Y_Z_W);
 		xForwardJNZ32 register_acc_overflow_failed;
 		std::optional<xForwardJump32> register_input_failed;
 		std::optional<xForwardJump32> register_corrected_product_failed;
@@ -4490,7 +4553,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 					xMUL.PS(native_product, ptr128[rsp + register_operand]);
 				}
 			}
-			std::optional<mVUColdSection> register_booth_cold(std::in_place, mVU);
+			std::optional<mVUColdSection> register_booth_cold(std::in_place, mVU, "madd_reg_booth");
 			booth_needed->SetTarget();
 			if (use_k)
 			{
@@ -4725,7 +4788,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xTEST(eax, eax);
 		}
 		xForwardJNZ32 register_both_zero_adjustment;
-		std::optional<mVUColdSection> register_both_zero_cold(std::in_place, mVU);
+		std::optional<mVUColdSection> register_both_zero_cold(std::in_place, mVU, "madd_both_zero");
 		register_both_zero_adjustment.SetTarget();
 		xMOVAPS(native_invalid, source);
 		xMOVAPS(native_work, operand);
@@ -4801,7 +4864,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		if (cold_tail.has_value())
 			register_common_finished.emplace();
 		else
-			cold_tail.emplace(mVU);
+			cold_tail.emplace(mVU, "madd_after_register");
 
 		// E=255 retry (cold, AVX-512 form only): a product that failed only because Fs, Ft or ACC has
 		// E=255 (ordinary finite values on the PS2, Inf/NaN to the host) is recomputed one binade
@@ -4819,6 +4882,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		};
 		if (use_k)
 		{
+			const mVUColdPerfRange retry_perf(mVU, "madd_e255_retry");
 			constexpr int retry_rebias = register_cancellation; // unused by the k-mask form
 			constexpr int retry_after_mul = register_acc_zero; // likewise
 			register_product_failed.SetTarget();
@@ -4869,7 +4933,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xKORTESTW(k6, k6);
 			xForwardJNZ32 retry_booth;
 			xMUL.PS(native_product, native_operand);
-			std::optional<mVUColdSection> retry_booth_section(std::in_place, mVU); // nested: stays inline
+			std::optional<mVUColdSection> retry_booth_section(std::in_place, mVU, "madd_retry_booth"); // nested: stays inline
 			retry_booth.SetTarget();
 			xKMOVW(eax, k6);
 			// Every Booth lane with a zero Fs mantissa (E=255 Fs here is mostly +-2^128): the

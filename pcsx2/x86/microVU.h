@@ -160,7 +160,6 @@ struct microVU
 	const void* softSqrtExact;
 	const void* softRsqrtExact;
 	std::unique_ptr<microVUSoftBoothCacheEntry[]> softBoothCache;
-	std::unique_ptr<microVUSoftUnaryCacheEntry[]> softSrtReciprocalCache;
 	std::unique_ptr<microVUSoftLowerCacheEntry[]> softDivCache;
 	std::unique_ptr<microVUSoftUnaryCacheEntry[]> softSqrtCache;
 	std::unique_ptr<microVUSoftLowerCacheSet[]> softRsqrtCache;

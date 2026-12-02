@@ -84,30 +84,14 @@ static void mVUGenerateLowerSrtReciprocalSoftExactKernel(microVU& mVU)
 	// Internal ABI: eax = raw divisor. Returns eax = raw 1.0/divisor using
 	// the P unit's SRT quotient and edx = current I/D exception bits.
 	constexpr sptr input_raw = 0;
-	constexpr int result_raw = input_raw + 4;
-	constexpr int exception = result_raw + 4;
-	constexpr int result_exp = exception + 4;
+	constexpr int result_exp = input_raw + 4;
 	constexpr int stack_size = result_exp + 8;
 
+	// No result cache: it hit only half the time in MGS3, and the computation below is one UDIV plus a
+	// correction bit. Without it MGS3's VU1 time dropped 1.6% (Katamari flat) and 64 KB of table went.
 	mVU.softSrtReciprocalExact = xGetAlignedCallTarget();
 	xSUB(rsp, stack_size);
 	xMOV(ptr32[rsp + input_raw], eax);
-	mVUemitLowerSoftUnaryCacheIndex(ecx, eax);
-	mVUemitLowerSoftCacheAddress(mVU.softSrtReciprocalCache.get());
-	xCMP(ptr32[r11 + offsetof(microVUSoftUnaryCacheEntry, valid)], 0);
-	xForwardJZ32 srt_reciprocal_cache_miss_invalid;
-	xCMP(eax, ptr32[r11 + mVUsoftUnaryCacheKeyOffset]);
-	xForwardJNE32 srt_reciprocal_cache_miss_key;
-	xMOV(eax, ptr32[r11 + offsetof(microVUSoftUnaryCacheEntry, result)]);
-	xMOV(edx, ptr32[r11 + offsetof(microVUSoftUnaryCacheEntry, exception)]);
-	if (AVX512Profile::Enabled())
-		xADD(ptr64[AVX512Profile::SoftCounterPtr(AVX512Profile::VuSrtRcpCacheHit)], 1);
-	xForwardJump32 srt_reciprocal_finished;
-
-	srt_reciprocal_cache_miss_invalid.SetTarget();
-	srt_reciprocal_cache_miss_key.SetTarget();
-	if (AVX512Profile::Enabled())
-		xADD(ptr64[AVX512Profile::SoftCounterPtr(AVX512Profile::VuSrtRcpCacheMiss)], 1);
 	xMOV(edx, eax);
 	xAND(edx, 0x7f800000);
 	xForwardJZ32 srt_reciprocal_divisor_zero;
@@ -167,19 +151,6 @@ static void mVUGenerateLowerSrtReciprocalSoftExactKernel(microVU& mVU)
 
 	srt_reciprocal_result_ready_normal.SetTarget();
 	srt_reciprocal_result_ready_zero.SetTarget();
-	xMOV(ptr32[rsp + result_raw], eax);
-	xMOV(ptr32[rsp + exception], edx);
-	xMOV(eax, ptr32[rsp + input_raw]);
-	mVUemitLowerSoftUnaryCacheIndex(ecx, eax);
-	mVUemitLowerSoftCacheAddress(mVU.softSrtReciprocalCache.get());
-	xMOV(ptr32[r11 + mVUsoftUnaryCacheKeyOffset], eax);
-	xMOV(eax, ptr32[rsp + result_raw]);
-	xMOV(ptr32[r11 + offsetof(microVUSoftUnaryCacheEntry, result)], eax);
-	xMOV(edx, ptr32[rsp + exception]);
-	xMOV(ptr32[r11 + offsetof(microVUSoftUnaryCacheEntry, exception)], edx);
-	xMOV(ptr32[r11 + offsetof(microVUSoftUnaryCacheEntry, valid)], 1);
-
-	srt_reciprocal_finished.SetTarget();
 	xADD(rsp, stack_size);
 	xRET();
 }

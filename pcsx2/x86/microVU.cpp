@@ -57,9 +57,6 @@ void mVUreset(microVU& mVU, bool resetReserve)
 
 		if (!mVU.softBoothCache)
 			mVU.softBoothCache = std::make_unique<microVUSoftBoothCacheEntry[]>(mVUsoftBoothCacheSize);
-		if (!mVU.softSrtReciprocalCache)
-			mVU.softSrtReciprocalCache =
-				std::make_unique<microVUSoftUnaryCacheEntry[]>(mVUsoftLowerCacheSize);
 		if (!mVU.softDivCache)
 			mVU.softDivCache = std::make_unique<microVUSoftLowerCacheEntry[]>(mVUsoftLowerCacheSize);
 		if (!mVU.softSqrtCache)
