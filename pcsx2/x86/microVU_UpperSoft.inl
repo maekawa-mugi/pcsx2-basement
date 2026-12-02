@@ -2388,8 +2388,10 @@ static void mVUGenerateSoftMulBoothDirectKernel(microVU& mVU)
 static void mVUGenerateSoftMulBoothPackedKernel(microVU& mVU)
 {
 	const bool use_avx512_booth = x86Emitter::avx512.HasCore();
+	// The register-only kernel replaces the correction cache, which mostly missed in MGS3 (84% of the
+	// kernel's samples were the miss path). PCSX2_VU_SOFT_DIRECT_BOOTH=0 restores the cached kernel.
 	const char* direct_booth = std::getenv("PCSX2_VU_SOFT_DIRECT_BOOTH");
-	if (use_avx512_booth && direct_booth && direct_booth[0] == '1')
+	if (use_avx512_booth && !(direct_booth && direct_booth[0] == '0'))
 	{
 		mVUGenerateSoftMulBoothDirectKernel(mVU);
 		return;

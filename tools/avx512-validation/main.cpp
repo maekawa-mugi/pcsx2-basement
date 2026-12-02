@@ -1624,6 +1624,30 @@ int main()
 			}
 		}
 		std::puts("PASS direct Booth: 65536 low halves, four mantissa classes, full and partial masks");
+		// Random source and operand mantissas in every lane (one lane in eight takes the
+		// first-one table path), random lane masks.
+		std::mt19937 booth_rng(0x42003118);
+		constexpr u32 booth_random_vectors = 4000000;
+		for (u32 i = 0; i < booth_random_vectors; i++)
+		{
+			alignas(16) u32 ra[4], rb[4], expected[4], actual[4];
+			for (int lane = 0; lane < 4; lane++)
+			{
+				ra[lane] = booth_rng();
+				rb[lane] = booth_rng();
+				if ((booth_rng() & 7) == 0)
+					ra[lane] &= ~0x7fffffu;
+			}
+			const u32 mask = booth_rng() & 15;
+			baseline.booth(ra, rb, c, expected, mask, 0);
+			direct_booth(ra, rb, c, actual, mask, 0);
+			if (std::memcmp(expected, actual, sizeof(expected)))
+			{
+				std::printf("FAIL direct Booth random %u a=%08x b=%08x mask=%x\n", i, ra[0], rb[0], mask);
+				return 1;
+			}
+		}
+		std::printf("PASS direct Booth: %u random source/operand vectors, random masks\n", booth_random_vectors);
 	}
 	// EE FPU MUL inline fast path (fpuEmitSoftMulFast) with the kernel as its slow path, against
 	// PS2Float (bits and O/U flags) and the kernel alone. Exponents are biased toward the fast-path
