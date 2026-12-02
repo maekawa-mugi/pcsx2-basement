@@ -3547,8 +3547,20 @@ void GSDrawScanlineCodeGenerator::ReadTexelImplYmm(
 			AddressReg tex = texInRBX ? rbx : _m_local__gd__tex;
 			if (!m_sel.tlu)
 			{
-				pcmpeqd(t1[i], t1[i]);
-				vpgatherdd(dst[i], ptr[tex + src[i] * 4], t1[i]);
+#if USING_YMM
+				if (useKMask() && !use_lod && !m_sel.ltf)
+				{
+					// The gather clears its mask. Keep k2 for the later pixel tests and writes.
+					const Xbyak::Opmask live(5);
+					actual.knotb(live, Xbyak::Opmask(2));
+					actual.vpgatherdd(dst[i] | live, ptr[tex + src[i] * 4]);
+				}
+				else
+#endif
+				{
+					pcmpeqd(t1[i], t1[i]);
+					vpgatherdd(dst[i], ptr[tex + src[i] * 4], t1[i]);
+				}
 			}
 			else
 			{
