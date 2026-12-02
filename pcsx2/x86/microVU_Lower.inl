@@ -133,9 +133,7 @@ static void mVUGenerateLowerSrtReciprocalSoftExactKernel(microVU& mVU)
 	xMOV(ecx, ptr32[rsp + input_raw]);
 	xAND(ecx, 0x7fffff);
 	xMOV64(r10, reinterpret_cast<uptr>(MicroVUSoftFloatTables::reciprocal_correction_lookup));
-	xXOR(r9d, r9d);
-	xBT(ptr32[r10], ecx);
-	xSETB(r9b);
+	X86SoftFloatEmitter::EmitTableBit(r9d, r10);
 	xADD(eax, r9d);
 	xCMP(eax, 1 << 24);
 	xForwardJL8 srt_reciprocal_quotient_normalized;
@@ -530,9 +528,7 @@ static void mVUGenerateLowerSqrtSoftExactKernel(microVU& mVU)
 	xXOR(ecx, 0x00800000);
 	xAND(ecx, 0x00ffffff);
 	xMOV64(r10, reinterpret_cast<uptr>(MicroVUSoftFloatTables::sqrt_correction_lookup));
-	xXOR(eax, eax);
-	xBT(ptr32[r10], ecx);
-	xSETB(al);
+	X86SoftFloatEmitter::EmitTableBit(eax, r10);
 	xADD(eax, r9d);
 	xForwardJump8 sqrt_corrected_result_ready;
 	sqrt_residual_floor.SetTarget();
@@ -747,9 +743,7 @@ static void mVUGenerateLowerRsqrtSoftExactKernel(microVU& mVU)
 	xXOR(ecx, 0x00800000);
 	xAND(ecx, 0x00ffffff);
 	xMOV64(r10, reinterpret_cast<uptr>(MicroVUSoftFloatTables::sqrt_correction_lookup));
-	xXOR(eax, eax);
-	xBT(ptr32[r10], ecx);
-	xSETB(al);
+	X86SoftFloatEmitter::EmitTableBit(eax, r10);
 	xADD(eax, r9d);
 	xForwardJump8 rsqrt_sqrt_result_ready;
 	rsqrt_sqrt_residual_floor.SetTarget();

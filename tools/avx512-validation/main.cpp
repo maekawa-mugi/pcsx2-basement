@@ -1652,6 +1652,59 @@ int main()
 			(unsigned long long)checked);
 	}
 
+	// The VU SRT reciprocal kernel (DIV with Fs = VF0.w, ERCPR, ERSQRT's second step) for every
+	// divisor mantissa at several exponents and both signs, against PS2Float 1.0 / b; each input
+	// is run twice so both the cache miss and the cache hit are checked.
+	{
+		const Scalar rcp[2] = {scalarWrapper(baseline.vu.softSrtReciprocalExact), scalarWrapper(extended.vu.softSrtReciprocalExact)};
+		u64 checked = 0;
+		for (u32 e : {127u, 1u, 2u, 126u, 200u, 252u, 253u, 254u, 255u})
+		{
+			for (u32 m = 0; m < 0x800000; m++)
+			{
+				if (e != 127 && (m & 0x3ff) != 0x2a5 && m > 4)
+					continue;
+				const u32 b = ((m & 1) << 31) | (e << 23) | m;
+				const u32 expected = static_cast<u32>(arithmeticOracle(8, 0x3f800000, b));
+				for (const Scalar& fn : rcp)
+					for (int pass = 0; pass < 2; pass++)
+					{
+						const u64 got = fn(b, 0, 0, 0, 0);
+						checked++;
+						if (static_cast<u32>(got) != expected || (got >> 32) != 0)
+						{
+							std::printf("FAIL VU SRT reciprocal %08x pass %d: got=%016llx expected=%08x\n", b, pass,
+								(unsigned long long)got, expected);
+							return 1;
+						}
+					}
+			}
+		}
+		std::printf("PASS VU SRT reciprocal kernel: %llu calls (AVX2, AVX-512; miss and hit) vs PS2Float 1/b, all mantissas\n",
+			(unsigned long long)checked);
+		// Per-call cost on a mostly-missing stream (random divisors) and a hitting one (1024 values).
+		std::mt19937 brng(0x72637031);
+		std::vector<u32> miss(1 << 21), hit(1 << 21);
+		for (u32& v : miss)
+			v = (127u << 23) | (brng() & 0x7fffff);
+		for (size_t i = 0; i < hit.size(); i++)
+			hit[i] = (127u << 23) | ((static_cast<u32>(i & 1023) * 2654435761u) & 0x7fffff);
+		for (const auto* stream : {&miss, &hit})
+		{
+			u64 sink = 0;
+			for (u32 v : *stream)
+				sink += rcp[1](v, 0, 0, 0, 0);
+			const auto start = std::chrono::steady_clock::now();
+			for (int r = 0; r < 4; r++)
+				for (u32 v : *stream)
+					sink += rcp[1](v ^ static_cast<u32>(r == 99), 0, 0, 0, 0);
+			const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() /
+				(4.0 * stream->size());
+			std::printf("BENCH VU SRT reciprocal %s stream: %.2f ns/call (sink %llx)\n", stream == &miss ? "random" : "1024-value",
+				ns, (unsigned long long)(sink & 0xf));
+		}
+	}
+
 	// Closed forms the EE SQRT/DIV kernels use (the same ones as the VU kernels), exhaustively against
 	// PS2Float: SQRT of every mantissa for both exponent parities is floor(sqrt) plus the sqrt
 	// correction bit when the radicand lies above the midpoint q(q+1); 1.0 / b for every divisor

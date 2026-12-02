@@ -843,9 +843,7 @@ void GenerateSoftFloatKernels()
 			xMOV(ecx, ptr32[rsp + div_ft_raw]);
 			xAND(ecx, 0x7fffff);
 			xMOV64(r10, reinterpret_cast<uptr>(MicroVUSoftFloatTables::reciprocal_correction_lookup));
-			xXOR(r9d, r9d);
-			xBT(ptr32[r10], ecx);
-			xSETB(r9b);
+			X86SoftFloatEmitter::EmitTableBit(r9d, r10);
 			xADD(eax, r9d);
 			xCMP(eax, 1 << 24);
 			xForwardJB8 div_reciprocal_normalized;
@@ -1053,9 +1051,7 @@ void GenerateSoftFloatKernels()
 			xXOR(ecx, 0x00800000);
 			xAND(ecx, 0x00ffffff);
 			xMOV64(r10, reinterpret_cast<uptr>(MicroVUSoftFloatTables::sqrt_correction_lookup));
-			xXOR(eax, eax);
-			xBT(ptr32[r10], ecx);
-			xSETB(al);
+			X86SoftFloatEmitter::EmitTableBit(eax, r10);
 			xADD(eax, r9d);
 			xForwardJump32 sqrt_cap_result_ready;
 			sqrt_floor.SetTarget();

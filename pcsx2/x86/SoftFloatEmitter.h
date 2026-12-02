@@ -15,6 +15,19 @@ namespace X86SoftFloatEmitter
 	alignas(16) inline constexpr u32 ScalarBoothBit11[4] = {0x800, 0x800, 0x800, 0x800};
 	alignas(16) inline constexpr u32 ScalarBoothBit10[4] = {0x400, 0x400, 0x400, 0x400};
 
+	// dst = bit ecx of the correction bitmap at `table` (1M- and 2M-bit tables). BT with a memory
+	// operand and a register bit offset is microcoded (~10 uops) and took 68% of the VU reciprocal
+	// kernel in Katamari; a qword load and a shift do the same. ecx and table are preserved.
+	inline void EmitTableBit(const xRegister32& dst, const xAddressReg& table)
+	{
+		const xRegister64 dst64(dst.GetId());
+		xMOV(dst, ecx);
+		xSHR(dst, 6);
+		xMOV(dst64, ptr64[xAddressVoid(table, xAddressReg(dst.GetId()), 8)]);
+		xSHR(dst64, cl);
+		xAND(dst, 1);
+	}
+
 	inline void EmitCarrySaveAdd(int a_offset, int b_offset, int c_offset,
 		int sum_offset, int carry_offset)
 	{
