@@ -203,33 +203,30 @@ namespace X86SoftFloatEmitter
 	// significand. Output: eax = ordinary normalized quotient T, edx = cap,
 	// ecx = distance u to the next quotient, and r8d = (sma < smb). This helper
 	// only constructs the one-sided predicate; it does not select T over SRT.
+	// Clobbers r9d after forming the dividend.
 	inline void EmitSrtDivCapQuotient()
 	{
-		xMOV(eax, r9d);
-		xCMP(r9d, r11d);
-		xForwardJGE8 numerator_not_lt;
-		xSHL(rax, 24);
-		xMOV(r8d, 1);
-		xForwardJump8 numerator_ready;
-		numerator_not_lt.SetTarget();
-		xSHL(rax, 23);
 		xXOR(r8d, r8d);
-		numerator_ready.SetTarget();
+		xCMP(r9d, r11d);
+		xSETB(r8b);
+		xLEA(ecx, ptr[r8 + 23]);
+		xMOV(eax, r9d);
+		xSHL(rax, cl);
 
-		xXOR(edx, edx);
-		xUDIV(r11);
+		// The normalized quotient is less than 2^24. Split the dividend into
+		// EDX:EAX to take the 32-bit divide while keeping the exact remainder.
+		xMOV(rdx, rax);
+		xSHR(rdx, 32);
+		xUDIV(r11d);
 		xMOV(ecx, r11d);
 		xSUB(ecx, edx);
-		xMOV(edx, 1 << 22);
+		xLEA(edx, ptr[r11 - (1 << 22)]);
+		xMOV(r9d, 1 << 23);
+		xCMP(edx, r9d);
+		xCMOVB(edx, r9d);
+		xMOV(r9d, 1 << 22);
 		xTEST(r8d, r8d);
-		xForwardJZ8 cap_ready_not_lt;
-		xMOV(edx, r11d);
-		xSUB(edx, 1 << 22);
-		xCMP(edx, 1 << 23);
-		xForwardJGE8 cap_ready_from_max;
-		xMOV(edx, 1 << 23);
-		cap_ready_not_lt.SetTarget();
-		cap_ready_from_max.SetTarget();
+		xCMOVZ(edx, r9d);
 	}
 
 	inline void EmitSqrtCarrySaveStep()
