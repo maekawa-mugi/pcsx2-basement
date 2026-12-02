@@ -910,6 +910,23 @@ const xRegister32
 		EmitSibMagicEVEX(dst.GetId(), src2, 16);
 	}
 
+	// VPTESTNMD k, xmm, m128 (EVEX.128.F3.0F38.W0 27): k[i] = (src1[i] & src2[i]) == 0.
+	void xVPTESTNMD(const xRegisterK& dst, const xRegisterSSE& src1, const xIndirectVoid& src2,
+		const xRegisterK& writemask)
+	{
+		pxAssert(src1.GetOperandSize() == 16);
+		pxAssert(src1.GetId() >= 0 && src1.GetId() < static_cast<int>(iREGCNT_XMM_EVEX));
+		pxAssert(dst.GetId() < 8 && writemask.GetId() < 8);
+		u8 p0 = GetEVEXMoveP0(xmm0, src2);
+		p0 = static_cast<u8>((p0 & ~0x07u) | 0x02u); // map 0F38
+		xWrite8(0x62);
+		xWrite8(p0);
+		xWrite8(((~src1.GetId() & 0x0f) << 3) | 0x04 | 0x02); // W0, vvvv, pp = F3
+		xWrite8(((~src1.GetId() & 0x10) >> 1) | writemask.GetId());
+		xWrite8(0x27);
+		EmitSibMagicEVEX(dst.GetId(), src2, 16);
+	}
+
 	// VPCMPD k, xmm, m128, imm8 (EVEX.128.66.0F3A.W0 1F). Like xVPTESTMD the mask destination is in
 	// ModRM.reg; the trailing imm8 needs the RIP-relative fixup of one extra byte.
 	void xVPCMPD(const xRegisterK& dst, const xRegisterSSE& src1, const xIndirectVoid& src2, u8 imm8,

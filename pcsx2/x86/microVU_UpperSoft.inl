@@ -1065,17 +1065,17 @@ static void mVUemitUpperInlineAddSubExactResult(microVU& mVU, VuUpperFmacSoftDes
 			xVPCMPD(k1, native_guard, native_source, 0);
 		else
 			xPCMP.EQD(native_guard, native_source);
-		xPAND(work, native_source, ptr128[s_vu_soft_abs]);
-		xPAND(shift_mask, native_operand, ptr128[s_vu_soft_abs]);
 		if (use_avx512_masks)
 		{
-			xVPCMPD(k2, work, ptr128[s_vu_soft_zero], 0);
-			xVPCMPD(k3, shift_mask, ptr128[s_vu_soft_zero], 0);
-			xKANDW(k2, k2, k3);
+			// Both terms zero <=> ((a | b) & abs) == 0.
+			xPOR(work, native_source, native_operand);
+			xVPTESTNMD(k2, work, ptr128[s_vu_soft_abs]);
 			xKORW(k1, k1, k2);
 		}
 		else
 		{
+			xPAND(work, native_source, ptr128[s_vu_soft_abs]);
+			xPAND(shift_mask, native_operand, ptr128[s_vu_soft_abs]);
 			xPCMP.EQD(work, ptr128[s_vu_soft_zero]);
 			xPCMP.EQD(shift_mask, ptr128[s_vu_soft_zero]);
 			xPAND(work, shift_mask);
@@ -1095,8 +1095,7 @@ static void mVUemitUpperInlineAddSubExactResult(microVU& mVU, VuUpperFmacSoftDes
 			xVPCMPD(k2, native_operand, ptr128[s_vu_soft_max_safe], 6);
 			xVPCMPD(k3, native_operand, ptr128[s_vu_soft_hidden_bit], 1);
 			xKANDNW(k3, k1, k3);
-			xKORW(k2, k2, k3);
-			xKTESTW(k2, k2);
+			xKORTESTW(k2, k3); // the union is formed on the (cold) repair edge
 			use_repair_from_result.emplace(Jcc_NotZero);
 		}
 		else
@@ -1126,9 +1125,17 @@ static void mVUemitUpperInlineAddSubExactResult(microVU& mVU, VuUpperFmacSoftDes
 		if (mFLAG.doFlag || mVUupperSoftNeedsStatusValue(mVU))
 		{
 			xMOVMSKPS(eax, native_source);
-			xPAND(work, native_source, ptr128[s_vu_soft_abs]);
-			xPCMP.EQD(work, ptr128[s_vu_soft_zero]);
-			xMOVMSKPS(edx, work);
+			if (use_avx512_masks)
+			{
+				xVPTESTNMD(k2, native_source, ptr128[s_vu_soft_abs]);
+				xKMOVW(edx, k2);
+			}
+			else
+			{
+				xPAND(work, native_source, ptr128[s_vu_soft_abs]);
+				xPCMP.EQD(work, ptr128[s_vu_soft_zero]);
+				xMOVMSKPS(edx, work);
+			}
 			mVUemitSoftFastFlagWriteback(mVU, op, true, false);
 		}
 		if (op.WritesAcc())
@@ -1142,6 +1149,7 @@ static void mVUemitUpperInlineAddSubExactResult(microVU& mVU, VuUpperFmacSoftDes
 			use_repair_from_result->SetTarget();
 			if (use_avx512_masks)
 			{
+				xKORW(k2, k2, k3);
 				xKMOVW(eax, k2);
 				result_repair_mask_ready.emplace();
 			}

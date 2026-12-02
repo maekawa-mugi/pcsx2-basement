@@ -171,6 +171,12 @@ TEST(EVEXZydis, MaskDestinationForms)
 				ASSERT_TRUE(RegIs(dec, 0, static_cast<ZydisRegister>(ZYDIS_REGISTER_K0 + k)));
 				ASSERT_TRUE(RegIs(dec, 1, Vec(a, 128)));
 				ASSERT_TRUE(RegIs(dec, 2, Vec(b, 128))) << "VPTESTMD k" << k << " " << a << " " << b;
+				ASSERT_TRUE(Decode([&] { xVPTESTNMD(xRegisterK(k), xRegisterSSE(a), xRegisterSSE(b)); }, dec));
+				ASSERT_EQ(dec.insn.length, dec.emitted);
+				ASSERT_EQ(dec.insn.mnemonic, ZYDIS_MNEMONIC_VPTESTNMD) << EmittedHex();
+				ASSERT_TRUE(RegIs(dec, 0, static_cast<ZydisRegister>(ZYDIS_REGISTER_K0 + k)));
+				ASSERT_TRUE(RegIs(dec, 1, Vec(a, 128)));
+				ASSERT_TRUE(RegIs(dec, 2, Vec(b, 128))) << "VPTESTNMD k" << k << " " << a << " " << b;
 			}
 }
 
@@ -296,6 +302,7 @@ TEST(EVEXZydis, DataAndTextPointerForms)
 			check("PDEP", [&] { xPDEP(eax, ecx, ptr32[(void*)target]); }, 2, false);
 			check("VPTERNLOGD", [&] { xVPTERNLOGD(xmm17, xmm2, ptr128[(void*)target], 0x54); }, 2, true);
 			check("VPCMPD", [&] { xVPCMPD(k1, xmm20, ptr128[(void*)target], 6); }, 2, true);
+			check("VPTESTNMD", [&] { xVPTESTNMD(k3, xmm5, ptr128[(void*)target]); }, 2, true);
 		}
 	}
 	xSetDataPtr(nullptr);

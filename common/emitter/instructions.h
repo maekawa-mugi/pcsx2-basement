@@ -666,6 +666,11 @@ namespace x86Emitter
 		const xRegisterK& writemask = k0);
 	extern void xVPTESTMD(const xRegisterK& dst, const xRegisterSSE& src1, const xIndirectVoid& src2,
 		const xRegisterK& writemask = k0);
+	// k[i] = (src1[i] & src2[i]) == 0
+	extern void xVPTESTNMD(const xRegisterK& dst, const xRegisterSSE& src1, const xRegisterSSE& src2,
+		const xRegisterK& writemask = k0);
+	extern void xVPTESTNMD(const xRegisterK& dst, const xRegisterSSE& src1, const xIndirectVoid& src2,
+		const xRegisterK& writemask = k0);
 	extern void xVPMOVD2M(const xRegisterK& dst, const xRegisterSSE& src);
 	extern void xVPSHUFD(const xRegisterSSE& dst, const xRegisterSSE& src, u8 imm8);
 	extern void xVINSERTPS(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2, u8 imm8);

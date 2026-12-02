@@ -631,6 +631,13 @@ namespace x86Emitter
 		EmitEVEXMaskDest128(SIMDInstructionInfo(0x27).p66().m0f38().i(), dst, src1, src2, writemask);
 	}
 
+	void xVPTESTNMD(const xRegisterK& dst, const xRegisterSSE& src1, const xRegisterSSE& src2,
+		const xRegisterK& writemask)
+	{
+		// EVEX.128.F3.0F38.W0 27: k[i] = (src1[i] & src2[i]) == 0
+		EmitEVEXMaskDest128(SIMDInstructionInfo(0x27).pf3().m0f38().i(), dst, src1, src2, writemask);
+	}
+
 	void xVPMOVD2M(const xRegisterK& dst, const xRegisterSSE& src)
 	{
 		// AVX512DQ+VL; no writemask allowed.
