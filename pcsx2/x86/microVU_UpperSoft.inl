@@ -4626,14 +4626,18 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		}
 		std::optional<xForwardJump32> register_input_failed;
 		std::optional<xForwardJump32> register_corrected_product_failed;
-		// Single-lane MADDs mostly have an E=255 input, so they go straight to the E=255 retry below
-		// (which also handles unscaled lanes) instead of failing this attempt first.
 		std::optional<xForwardJump32> ss_direct;
+		const bool operand_is_vf0_one = variant == 6 && _Ft_ == 0;
+		// Single-lane MADDs mostly have an E=255 input (Katamari: 99%), so they go straight to the E=255
+		// retry (which also handles unscaled lanes) instead of failing this attempt first. MGS3's never
+		// do, but sending those through the register path instead measured no faster.
 		if (use_k && _XYZW_SS)
+		{
+			mVUemitSoftProfileCount(AVX512Profile::VuMaddRetryFromSS);
 			ss_direct.emplace();
+		}
 		mVUemitUpperInlineCopyInactiveOne(mVU, native_product, source);
 		mVUemitUpperInlinePrepareOperandOne(mVU, native_operand, operand, variant);
-		const bool operand_is_vf0_one = variant == 6 && _Ft_ == 0;
 		if (_X_Y_Z_W != 0xf && !use_k)
 		{
 			xMOVAPS(ptr128[rsp + register_source], native_product);
@@ -4769,6 +4773,13 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 				xKMOVW(ecx, k7);
 				xNOT(ecx);
 				xAND(eax, ecx);
+				if (AVX512Profile::Enabled())
+				{
+					xTEST(eax, eax);
+					xForwardJZ8 no_fail;
+					mVUemitSoftProfileCount(AVX512Profile::VuMaddRetryFromCorrected);
+					no_fail.SetTarget();
+				}
 			}
 			xTEST(eax, eax);
 			register_corrected_product_failed.emplace(Jcc_NotZero);
@@ -4827,6 +4838,10 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 				mVUemitSoftProfileCount(AVX512Profile::VuMaddAccOvfProductOtherLane);
 				not_other_lane.SetTarget();
 				no_ovf.SetTarget();
+				xKORTESTW(k2, k2);
+				xForwardJZ8 no_fail;
+				mVUemitSoftProfileCount(AVX512Profile::VuMaddRetryFromProduct);
+				no_fail.SetTarget();
 			}
 			xKORTESTW(k2, k2);
 		}
@@ -4883,6 +4898,13 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			// ACC E=255 fails, except in the overflowed lanes (k7), whose sum is replaced below.
 			xVPCMPD(k6, native_work, ptr128[s_vu_soft_max_finite], 6);
 			xKANDNW(k6, k7, k6);
+			if (AVX512Profile::Enabled())
+			{
+				xKORTESTW(k6, k6);
+				xForwardJZ8 no_fail;
+				mVUemitSoftProfileCount(AVX512Profile::VuMaddRetryFromAccInput);
+				no_fail.SetTarget();
+			}
 			xKORTESTW(k6, k6);
 		}
 		else
@@ -5156,6 +5178,13 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			load_acc_overflow_lanes(k6);
 			xKANDNW(k5, k6, k5); // an overflowed ACC is not added, so its lane needs no scaling
 			xKORW(k7, k7, k5); // scaled lanes (none: an ordinary attempt, as for direct single-lane entries)
+			if (AVX512Profile::Enabled() && _XYZW_SS)
+			{
+				xKORTESTW(k7, k7);
+				xForwardJNZ8 scaled;
+				mVUemitSoftProfileCount(AVX512Profile::VuMaddRetrySSPlain);
+				scaled.SetTarget();
+			}
 			xVPTERNLOGD(native_invalid, native_invalid, native_invalid, 0xff, k5, true);
 			xMOVAPS(ptr128[rsp + retry_after_mul], native_invalid);
 			xVPTERNLOGD(native_invalid, native_invalid, native_invalid, 0xff, k2, true);

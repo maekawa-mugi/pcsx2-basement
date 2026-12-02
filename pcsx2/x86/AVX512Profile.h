@@ -128,6 +128,12 @@ namespace AVX512Profile
 		VuMaddAccOvfProductOvfLane, // with overflowed ACC lanes: product range failed in such a lane
 		VuMaddAccOvfProductOtherLane, // ... failed in an ordinary lane
 		VuMaddAccOvfBooth, // ... the Booth path was taken
+		// E=255 retry entries by source (k-mask MADD register path)
+		VuMaddRetryFromSS, // single-lane MADDs sent straight to the retry
+		VuMaddRetryFromProduct, // product range check
+		VuMaddRetryFromAccInput, // ACC E=255
+		VuMaddRetryFromCorrected, // Booth-corrected product range check
+		VuMaddRetrySSPlain, // single-lane retries with no E=255 input or ACC (no scaling needed)
 		Vu1SearchMiss, // quick-reference miss that walked the program list
 		Vu1SearchCompared, // programs compared during those walks
 		SoftCounterCount
