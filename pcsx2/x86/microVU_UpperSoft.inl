@@ -984,9 +984,14 @@ static void mVUemitUpperInlineAddSubExactResult(microVU& mVU, VuUpperFmacSoftDes
 	if (!use_stackless_add && switch_mxcsr)
 		mVUemitSoftProfileCount(AVX512Profile::VuAddSubMxcsrPath);
 	mVUemitUpperSoftStackAlloc(stack_size);
-	xMOV(resultPtr(offsetof(VuSoftFmacJitResult, mac_flags)), 0);
-	xMOV(resultPtr(offsetof(VuSoftFmacJitResult, status_flags)), 0);
-	xMOV(resultPtr(offsetof(VuSoftFmacJitResult, acc_overflow_mask)), 0);
+	const auto emit_clear_result_flags = [&]() {
+		xMOV(resultPtr(offsetof(VuSoftFmacJitResult, mac_flags)), 0);
+		xMOV(resultPtr(offsetof(VuSoftFmacJitResult, status_flags)), 0);
+		xMOV(resultPtr(offsetof(VuSoftFmacJitResult, acc_overflow_mask)), 0);
+	};
+	// The packed path only needs the result struct on its (cold) repair edge.
+	if (!use_packed_native)
+		emit_clear_result_flags();
 
 	const auto emit_exact = [&]() {
 		if (_X)
@@ -1116,28 +1121,21 @@ static void mVUemitUpperInlineAddSubExactResult(microVU& mVU, VuUpperFmacSoftDes
 			xMOVAPS(destination, ptr128[rsp + packed_destination]);
 			xBLEND.PS(destination, native_source, s_vu_soft_lane_mask[_X_Y_Z_W]);
 		}
-		xMOVMSKPS(eax, native_source);
-		xAND(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
-		xMOV64(rcx, reinterpret_cast<uptr>(s_vu_soft_lane_mask));
-		xMOVZX(eax, ptr8[xAddressVoid(rcx, rax, 1)]);
-		xSHL(eax, 4);
-		xPAND(work, native_source, ptr128[s_vu_soft_abs]);
-		xPCMP.EQD(work, ptr128[s_vu_soft_zero]);
-		xMOVMSKPS(edx, work);
-		xAND(edx, s_vu_soft_lane_mask[_X_Y_Z_W]);
-		xMOVZX(edx, ptr8[xAddressVoid(rcx, rdx, 1)]);
-		xOR(eax, edx);
-		xMOV(resultPtr(offsetof(VuSoftFmacJitResult, mac_flags)), eax);
-		xXOR(edx, edx);
-		xTEST(eax, 0xf);
-		xSETNZ(dl);
-		xTEST(eax, 0xf0);
-		xSETNZ(al);
-		xMOVZX(eax, al);
-		xSHL(eax, 1);
-		xOR(edx, eax);
-		xMOV(resultPtr(offsetof(VuSoftFmacJitResult, status_flags)), edx);
-		xForwardJump32 arithmetic_ready;
+		// MAC/status of the active lanes straight from registers (see mVUemitSoftFastFlagWriteback);
+		// ACC destinations clear their overflow bits like the repair path's zero overflow mask did.
+		if (mFLAG.doFlag || mVUupperSoftNeedsStatusValue(mVU))
+		{
+			xMOVMSKPS(eax, native_source);
+			xPAND(work, native_source, ptr128[s_vu_soft_abs]);
+			xPCMP.EQD(work, ptr128[s_vu_soft_zero]);
+			xMOVMSKPS(edx, work);
+			mVUemitSoftFastFlagWriteback(mVU, op, true, false);
+		}
+		if (op.WritesAcc())
+			xAND(ptr32[&mVU.regs().accflag], ~static_cast<u32>(_X_Y_Z_W));
+		mVUemitUpperSoftStackFree(stack_size);
+		// Repair edges (cold): the shared lane kernel, then the generic flag writeback.
+		mVUColdSection repair_cold(mVU);
 		std::optional<xForwardJump32> result_repair_mask_ready;
 		if (use_repair_from_result.has_value())
 		{
@@ -1156,6 +1154,7 @@ static void mVUemitUpperInlineAddSubExactResult(microVU& mVU, VuUpperFmacSoftDes
 		xMOV64(rdx, reinterpret_cast<uptr>(s_vu_soft_lane_mask));
 		xMOVZX(eax, ptr8[xAddressVoid(rdx, rax, 1)]);
 		xAND(eax, static_cast<u32>(_X_Y_Z_W));
+		emit_clear_result_flags();
 		xMOV(resultPtr(VU_SOFT_ADD_REPAIR_BAD_MASK), eax);
 		xMOV(resultPtr(VU_SOFT_ADD_REPAIR_ACTIVE_MASK), static_cast<u32>(_X_Y_Z_W));
 		xMOVAPS(ptr128[rsp + VU_SOFT_ADD_REPAIR_SOURCE], source);
@@ -1176,18 +1175,19 @@ static void mVUemitUpperInlineAddSubExactResult(microVU& mVU, VuUpperFmacSoftDes
 			xMOVAPS(destination, ptr128[rsp + packed_destination]);
 			xBLEND.PS(destination, native_source, s_vu_soft_lane_mask[_X_Y_Z_W]);
 		}
-		arithmetic_ready.SetTarget();
+		if (op.WritesAcc())
+			mVUemitUpperInlineSoftAccOverflowWriteback(mVU, result_offset);
+		mVUemitSoftFlagWriteback(mVU, result_offset, op);
+		mVUemitUpperSoftStackFree(stack_size);
 	}
 	else
 	{
 		emit_exact();
+		if (op.WritesAcc())
+			mVUemitUpperInlineSoftAccOverflowWriteback(mVU, result_offset);
+		mVUemitSoftFlagWriteback(mVU, result_offset, op);
+		mVUemitUpperSoftStackFree(stack_size);
 	}
-	if (op.WritesAcc())
-	{
-		mVUemitUpperInlineSoftAccOverflowWriteback(mVU, result_offset);
-	}
-	mVUemitSoftFlagWriteback(mVU, result_offset, op);
-	mVUemitUpperSoftStackFree(stack_size);
 	if (stackless_add_finished.has_value())
 		stackless_add_finished->SetTarget();
 	mVU.regAlloc->clearNeeded(destination);
@@ -3228,11 +3228,180 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 		std::optional<xForwardJump32> fast_input_failed;
 		std::optional<xForwardJump32> fast_corrected_product_failed;
 		std::optional<xForwardJump32> fast_table_product_failed;
+		// Booth correction of the general path (cold): expects eax = active lanes needing it, the
+		// inputs at fast_source/fast_operand and the product-zero mask at fast_product_zero; leaves the
+		// corrected product in native_product.
+		const auto emit_fast_booth_body = [&]() {
+			xMOV(ptr32[rsp + fast_booth_lane_mask], eax);
+			xMOVAPS(native_work, ptr128[rsp + fast_source]);
+			xPAND(native_work, ptr128[s_vu_soft_mantissa]);
+			xPCMP.EQD(native_work, ptr128[s_vu_soft_zero]);
+			xMOVMSKPS(edx, native_work);
+			xAND(edx, eax);
+			xCMP(edx, eax);
+			xForwardJNE32 fast_product_requires_regular_booth;
+			xPXOR(native_work, native_work);
+			for (int lane = 0; lane < 4; lane++)
+			{
+				if (!(s_vu_soft_lane_mask[_X_Y_Z_W] & (1u << lane)))
+					continue;
+				xTEST(eax, 1u << lane);
+				xForwardJZ8 fast_table_lane_ready;
+				xMOV(ecx, ptr32[rsp + fast_operand + lane * 4]);
+				xAND(ecx, 0xffff);
+				xMOVZX(ecx, ptr8[mVUemitTableAddress(MicroVUSoftFloatTables::first_one_correction_lookup, rcx, 1)]);
+				xPINSR.D(native_work, ecx, lane);
+				fast_table_lane_ready.SetTarget();
+			}
+			xMOVAPS(native_product, ptr128[rsp + fast_source]);
+			xMUL.PS(native_product, ptr128[rsp + fast_operand]);
+			xMOVAPS(native_power, native_product);
+			xPAND(native_power, ptr128[s_vu_soft_abs]);
+			xMOVAPS(native_invalid, ptr128[s_vu_soft_hidden_bit]);
+			xPCMP.GTD(native_invalid, native_power);
+			xPCMP.GTD(native_power, ptr128[s_vu_soft_max_safe]);
+			if (x86Emitter::avx512.HasCore())
+			{
+				// ~zero & (invalid | power) in one ternlog with a memory operand. Needs proper testing.
+				xVPTERNLOGD(native_power, native_invalid, ptr128[rsp + fast_product_zero], 0x54);
+			}
+			else
+			{
+				xPOR(native_invalid, native_power);
+				xMOVAPS(native_power, ptr128[rsp + fast_product_zero]);
+				xPANDN(native_power, native_invalid);
+			}
+			xMOVMSKPS(ecx, native_power);
+			xAND(ecx, s_vu_soft_lane_mask[_X_Y_Z_W]);
+			xTEST(ecx, ecx);
+			fast_table_product_failed.emplace(Jcc_NotZero);
+			xPSUB.D(native_product, native_work);
+			xForwardJump32 fast_table_product_ready;
+
+			fast_product_requires_regular_booth.SetTarget();
+			xLEA(rax, ptr[rsp + fast_source]);
+			xLEA(rdx, ptr[rsp + fast_operand]);
+			xLEA(rcx, ptr[rsp + fast_booth_correction]);
+			xMOV(r10d, ptr32[rsp + fast_booth_lane_mask]);
+			mVUemitSoftProfileCount(AVX512Profile::VuMulBoothCall);
+			xCALL(mVU.softMulBoothPacked);
+			xMOVAPS(native_product, ptr128[rsp + fast_source]);
+			xMOVAPS(native_operand, ptr128[rsp + fast_operand]);
+			xMUL.PS(native_product, native_operand);
+			xMOVAPS(native_power, native_product);
+			xPAND(native_power, ptr128[s_vu_soft_abs]);
+			xMOVAPS(native_invalid, ptr128[s_vu_soft_hidden_bit]);
+			xPCMP.GTD(native_invalid, native_power);
+			xPCMP.GTD(native_power, ptr128[s_vu_soft_max_safe]);
+			if (x86Emitter::avx512.HasCore())
+			{
+				xVPTERNLOGD(native_power, native_invalid, ptr128[rsp + fast_product_zero], 0x54);
+				xMOVMSKPS(eax, native_power);
+			}
+			else
+			{
+				xPOR(native_invalid, native_power);
+				xMOVAPS(native_work, ptr128[rsp + fast_product_zero]);
+				xPANDN(native_work, native_invalid);
+				xMOVMSKPS(eax, native_work);
+			}
+			xAND(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
+			fast_corrected_product_failed.emplace(Jcc_NotZero);
+			xMOV(eax, ptr32[rsp + fast_booth_lane_mask]);
+			xSHL(eax, 4);
+			xMOVAPS(native_work, ptr128[mVUemitTableAddress(s_vu_soft_x86_lane_masks.data(), rax, 1)]);
+			xPAND(native_work, ptr128[rsp + fast_booth_correction]);
+			xPSUB.D(native_product, native_work);
+			fast_table_product_ready.SetTarget();
+		};
+		// AVX-512: lane masks in k registers for the general path (see the MADD register path).
+		// k1 = product is a PS2 zero, k2 = Fs gets scaled, k3 = Ft is E=255, k7 = active lanes,
+		// k4/k6 scratch. Needs proper testing.
+		static const bool s_mul_no_kmask = [] {
+			const char* env = std::getenv("PCSX2_VU_SOFT_NO_KMASK");
+			return env && env[0] == '1';
+		}();
+		const bool use_k_mul = x86Emitter::avx512.HasCore() && !AVX512Profile::Enabled() && !s_mul_no_kmask &&
+		                       !operand_is_vf0_zero && !operand_is_vf0_one && !source_is_vf0_one;
 		if (operand_is_vf0_zero)
 		{
 			// VF00.xyz are architectural +0. PS2 multiplication preserves only the
 			// source sign in this case, including for denormal and extended inputs.
 			xPAND(native_product, ptr128[s_vu_soft_sign]);
+		}
+		else if (use_k_mul)
+		{
+			xMOV(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
+			xKMOVW(k7, eax);
+			xPAND(native_invalid, native_product, ptr128[s_vu_soft_abs]);
+			xPAND(native_work, native_operand, ptr128[s_vu_soft_abs]);
+			xPMIN.UD(native_power, native_invalid, native_work);
+			xVPCMPD(k1, native_power, ptr128[s_vu_soft_hidden_bit], 1); // product zero: min < hidden
+			xVPCMPD(k2, native_invalid, ptr128[s_vu_soft_max_finite], 6); // Fs E=255
+			xVPCMPD(k3, native_work, ptr128[s_vu_soft_max_finite], 6); // Ft E=255
+			// E=255 inputs and exponent sums of 381+ are scaled exactly as in the vector form below.
+			xPSRL.D(native_power, native_product, 23);
+			xPAND(native_power, ptr128[s_vu_soft_exp_mask]);
+			xPSRL.D(native_work, native_operand, 23);
+			xPAND(native_work, ptr128[s_vu_soft_exp_mask]);
+			xPADD.D(native_power, native_work);
+			xVPCMPD(k4, native_power, ptr128[s_vu_soft_exp_sum_380], 6);
+			xKANDNW(k4, k3, k4); // sum >= 381 and Ft not E=255: scale Fs
+			xKORW(k2, k2, k4);
+			xKORW(k4, k2, k3);
+			xKANDNW(k4, k1, k4);
+			xKTESTW(k4, k7);
+			xForwardJNZ32 extended_inputs;
+			xPXOR(native_work, native_work);
+			xMOVAPS(ptr128[rsp + fast_rebias], native_work);
+			{
+				mVUColdSection extended_inputs_cold(mVU);
+				extended_inputs.SetTarget();
+				xVPTERNLOGD(native_invalid, native_invalid, native_invalid, 0xff, k2, true);
+				xVPTERNLOGD(native_work, native_work, native_work, 0xff, k3, true);
+				xPAND(native_invalid, ptr128[s_vu_soft_hidden_bit]);
+				xPAND(native_work, ptr128[s_vu_soft_hidden_bit]);
+				xPSUB.D(native_product, native_invalid);
+				xMOVAPS(ptr128[rsp + fast_source], native_product);
+				xPSUB.D(native_operand, native_work);
+				xMOVAPS(ptr128[rsp + fast_operand], native_operand);
+				xPADD.D(native_invalid, native_work);
+				xVPTERNLOGD(native_work, native_work, native_work, 0xff, k1, true);
+				xPANDN(native_work, native_invalid);
+				xMOVAPS(ptr128[rsp + fast_rebias], native_work);
+			}
+			xVPTESTMD(k4, native_operand, ptr128[s_vu_soft_low_16]);
+			xPMUL.LD(native_work, native_product, native_operand);
+			xPAND(native_work, ptr128[s_vu_soft_mantissa]);
+			xVPCMPD(k6, native_work, ptr128[s_vu_soft_borrow_limit], 2, k4); // LE: Booth may borrow
+			xKANDNW(k6, k1, k6);
+			// Sign of PS2 zero products (Fs ^ Ft), taken before the inputs are consumed.
+			xPXOR(native_power, native_product, native_operand);
+			xPAND(native_power, ptr128[s_vu_soft_sign]);
+			xKTESTW(k6, k7);
+			xForwardJNZ32 fast_product_needs_booth_correction;
+			xMUL.PS(native_product, native_operand);
+			{
+				mVUColdSection fast_booth_cold(mVU);
+				fast_product_needs_booth_correction.SetTarget();
+				xMOVAPS(ptr128[rsp + fast_source], native_product);
+				xMOVAPS(ptr128[rsp + fast_operand], native_operand);
+				xKANDW(k6, k6, k7);
+				xKMOVW(eax, k6);
+				xVPTERNLOGD(native_work, native_work, native_work, 0xff, k1, true);
+				xMOVAPS(ptr128[rsp + fast_product_zero], native_work);
+				emit_fast_booth_body();
+				// The kernel call may clobber k registers.
+				xMOVAPS(native_work, ptr128[rsp + fast_product_zero]);
+				xVPMOVD2M(k1, native_work);
+				xMOV(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
+				xKMOVW(k7, eax);
+				xMOVAPS(native_power, ptr128[rsp + fast_source]);
+				xPXOR(native_power, ptr128[rsp + fast_operand]);
+				xPAND(native_power, ptr128[s_vu_soft_sign]);
+			}
+			// PS2 zero products keep only the sign.
+			xVPBLENDMD(native_product, native_product, native_power, k1);
 		}
 		else if (!operand_is_vf0_one)
 		{
@@ -3328,87 +3497,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 				xMUL.PS(native_product, ptr128[rsp + fast_operand]);
 				std::optional<mVUColdSection> fast_booth_cold(std::in_place, mVU);
 				fast_product_needs_booth_correction.SetTarget();
-				xMOV(ptr32[rsp + fast_booth_lane_mask], eax);
-				xMOVAPS(native_work, ptr128[rsp + fast_source]);
-				xPAND(native_work, ptr128[s_vu_soft_mantissa]);
-				xPCMP.EQD(native_work, ptr128[s_vu_soft_zero]);
-				xMOVMSKPS(edx, native_work);
-				xAND(edx, eax);
-				xCMP(edx, eax);
-				xForwardJNE32 fast_product_requires_regular_booth;
-				xPXOR(native_work, native_work);
-				for (int lane = 0; lane < 4; lane++)
-				{
-					if (!(s_vu_soft_lane_mask[_X_Y_Z_W] & (1u << lane)))
-						continue;
-					xTEST(eax, 1u << lane);
-					xForwardJZ8 fast_table_lane_ready;
-					xMOV(ecx, ptr32[rsp + fast_operand + lane * 4]);
-					xAND(ecx, 0xffff);
-					xMOVZX(ecx, ptr8[mVUemitTableAddress(MicroVUSoftFloatTables::first_one_correction_lookup, rcx, 1)]);
-					xPINSR.D(native_work, ecx, lane);
-					fast_table_lane_ready.SetTarget();
-				}
-				xMOVAPS(native_product, ptr128[rsp + fast_source]);
-				xMUL.PS(native_product, ptr128[rsp + fast_operand]);
-				xMOVAPS(native_power, native_product);
-				xPAND(native_power, ptr128[s_vu_soft_abs]);
-				xMOVAPS(native_invalid, ptr128[s_vu_soft_hidden_bit]);
-				xPCMP.GTD(native_invalid, native_power);
-				xPCMP.GTD(native_power, ptr128[s_vu_soft_max_safe]);
-				if (x86Emitter::avx512.HasCore())
-				{
-					// ~zero & (invalid | power) in one ternlog with a memory operand. Needs proper testing.
-					xVPTERNLOGD(native_power, native_invalid, ptr128[rsp + fast_product_zero], 0x54);
-				}
-				else
-				{
-					xPOR(native_invalid, native_power);
-					xMOVAPS(native_power, ptr128[rsp + fast_product_zero]);
-					xPANDN(native_power, native_invalid);
-				}
-				xMOVMSKPS(ecx, native_power);
-				xAND(ecx, s_vu_soft_lane_mask[_X_Y_Z_W]);
-				xTEST(ecx, ecx);
-				fast_table_product_failed.emplace(Jcc_NotZero);
-				xPSUB.D(native_product, native_work);
-				xForwardJump32 fast_table_product_ready;
-
-				fast_product_requires_regular_booth.SetTarget();
-				xLEA(rax, ptr[rsp + fast_source]);
-				xLEA(rdx, ptr[rsp + fast_operand]);
-				xLEA(rcx, ptr[rsp + fast_booth_correction]);
-				xMOV(r10d, ptr32[rsp + fast_booth_lane_mask]);
-				mVUemitSoftProfileCount(AVX512Profile::VuMulBoothCall);
-				xCALL(mVU.softMulBoothPacked);
-				xMOVAPS(native_product, ptr128[rsp + fast_source]);
-				xMOVAPS(native_operand, ptr128[rsp + fast_operand]);
-				xMUL.PS(native_product, native_operand);
-				xMOVAPS(native_power, native_product);
-				xPAND(native_power, ptr128[s_vu_soft_abs]);
-				xMOVAPS(native_invalid, ptr128[s_vu_soft_hidden_bit]);
-				xPCMP.GTD(native_invalid, native_power);
-				xPCMP.GTD(native_power, ptr128[s_vu_soft_max_safe]);
-				if (x86Emitter::avx512.HasCore())
-				{
-					xVPTERNLOGD(native_power, native_invalid, ptr128[rsp + fast_product_zero], 0x54);
-					xMOVMSKPS(eax, native_power);
-				}
-				else
-				{
-					xPOR(native_invalid, native_power);
-					xMOVAPS(native_work, ptr128[rsp + fast_product_zero]);
-					xPANDN(native_work, native_invalid);
-					xMOVMSKPS(eax, native_work);
-				}
-				xAND(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
-				fast_corrected_product_failed.emplace(Jcc_NotZero);
-				xMOV(eax, ptr32[rsp + fast_booth_lane_mask]);
-				xSHL(eax, 4);
-				xMOVAPS(native_work, ptr128[mVUemitTableAddress(s_vu_soft_x86_lane_masks.data(), rax, 1)]);
-				xPAND(native_work, ptr128[rsp + fast_booth_correction]);
-				xPSUB.D(native_product, native_work);
-				fast_table_product_ready.SetTarget();
+				emit_fast_booth_body();
 				fast_booth_cold.reset(); // back right after the uncorrected MUL above
 			}
 			xMOVAPS(native_power, ptr128[rsp + fast_source]);
@@ -3458,10 +3547,19 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 			xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
 			xPSUB.D(native_work, ptr128[s_vu_soft_hidden_bit]);
 			xPXOR(native_work, ptr128[s_vu_soft_sign]);
-			xPCMP.GTD(native_work, ptr128[s_vu_soft_safe_range_biased_max]);
-			xPANDN(native_power, native_invalid, native_work);
-			xMOVMSKPS(eax, native_power);
-			xAND(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
+			if (use_k_mul)
+			{
+				xVPCMPD(k6, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
+				xKANDNW(k6, k1, k6);
+				xKTESTW(k6, k7);
+			}
+			else
+			{
+				xPCMP.GTD(native_work, ptr128[s_vu_soft_safe_range_biased_max]);
+				xPANDN(native_power, native_invalid, native_work);
+				xMOVMSKPS(eax, native_power);
+				xAND(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
+			}
 			fast_result_failed.emplace(Jcc_NotZero);
 			// Undo the E=255 input scaling (zero for other lanes and for zero products).
 			if (!operand_is_vf0_one)
@@ -3479,7 +3577,9 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 			// One table index from the sign and zero lane masks gives both the MAC nibbles and Z/S.
 			// (The old times-VF0.xyz path ORed the zero lanes in x86 order into the PS2-ordered MAC.)
 			xMOVMSKPS(eax, native_product);
-			if (!operand_is_vf0_zero)
+			if (use_k_mul)
+				xKMOVW(edx, k1);
+			else if (!operand_is_vf0_zero)
 				xMOVMSKPS(edx, native_invalid);
 			mVUemitSoftFastFlagWriteback(mVU, op, !operand_is_vf0_zero, operand_is_vf0_zero);
 		}
