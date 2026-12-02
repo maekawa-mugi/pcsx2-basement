@@ -2289,12 +2289,14 @@ static void recSoftCompare(EERecompileInfo info)
 	fpuLoadSoftCompareValue(eax, info, PROCESS_EE_S, _Fs_, EEREC_S);
 	fpuLoadSoftCompareValue(ecx, info, PROCESS_EE_T, _Ft_, EEREC_T);
 	xCMP(eax, ecx);
-	xForwardJump8 condition_true(condition);
-	xAND(ptr32[&fpuRegs.fcr31], ~FPUflagC);
-	xForwardJump8 condition_done;
-	condition_true.SetTarget();
-	xOR(ptr32[&fpuRegs.fcr31], FPUflagC);
-	condition_done.SetTarget();
+	// Branchless FCR31.C update: compare outcomes are data dependent and poorly predicted (ADD-FPU-02, needs proper testing).
+	xImpl_Set{condition}(cl);
+	xMOVZX(ecx, cl);
+	xSHL(ecx, 23);
+	xMOV(eax, ptr32[&fpuRegs.fcr31]);
+	xAND(eax, ~FPUflagC);
+	xOR(eax, ecx);
+	xMOV(ptr32[&fpuRegs.fcr31], eax);
 }
 
 void recC_EQ_xmm(EERecompileInfo info)
