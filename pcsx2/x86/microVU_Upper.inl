@@ -37,33 +37,81 @@ alignas(16) const u32 sse4_compvals[2][4] = {
 	{0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff}, //1111
 };
 
+// The constants the SoftFloat fast paths use most, in one 256-byte block. microVU micro mode keeps
+// RDATAPTR (rbp) at its middle (s_vu_soft_hot_base) and emits these operands as [rbp+disp8], 3 bytes
+// shorter than [rbx+disp32]: the VU1 thread is bound by legacy decode, so code bytes are its speed.
+// Everything must stay within -128..+127 of the middle. Needs proper testing.
+struct alignas(64) VuSoftHotConstants
+{
+	u32 abs[4];
+	u32 hidden_bit[4];
+	u32 zero[4];
+	u32 sign[4];
+	u32 exp_mask[4];
+	u32 max_safe[4];
+	u32 safe_range_biased_max[4];
+	u32 max_finite[4];
+	u32 mantissa[4];
+	u32 float_one[4];
+	u32 one[4];
+	u32 exp_24[4];
+	u32 low_16[4];
+	u32 borrow_limit[4];
+	u32 exp_33[4];
+	u32 status_current_bits; // PDEP masks of mVUemitSoftSFlagWriteback
+	u32 status_sticky_bits;
+	u32 unused[2];
+};
+static_assert(sizeof(VuSoftHotConstants) == 256);
+alignas(64) static constexpr VuSoftHotConstants s_vu_soft_hot = {
+	{0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff},
+	{0x800000, 0x800000, 0x800000, 0x800000},
+	{0, 0, 0, 0},
+	{0x80000000, 0x80000000, 0x80000000, 0x80000000},
+	{0xff, 0xff, 0xff, 0xff},
+	{0x7f7ffffe, 0x7f7ffffe, 0x7f7ffffe, 0x7f7ffffe},
+	{0xfefffffe, 0xfefffffe, 0xfefffffe, 0xfefffffe},
+	{0x7f7fffff, 0x7f7fffff, 0x7f7fffff, 0x7f7fffff},
+	{0x7fffff, 0x7fffff, 0x7fffff, 0x7fffff},
+	{0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000},
+	{1, 1, 1, 1},
+	{24, 24, 24, 24},
+	{0xffff, 0xffff, 0xffff, 0xffff},
+	{0x7fff, 0x7fff, 0x7fff, 0x7fff},
+	{33, 33, 33, 33},
+	0x00031800, // current 0,1,2,3 -> 11,12,16,17
+	0x00c00018, // sticky 0,1,2,3 -> 3,4,22,23
+	{},
+};
+static const void* const s_vu_soft_hot_base = reinterpret_cast<const u8*>(&s_vu_soft_hot) + 128;
+
 alignas(4) static constexpr u32 s_vu_soft_truncate_mxcsr = 0x7f80;
 alignas(4) static constexpr u32 s_vu_soft_truncate_daz_ftz_mxcsr = 0xffc0;
-alignas(16) static constexpr u32 s_vu_soft_zero[4] = {};
-alignas(16) static constexpr u32 s_vu_soft_one[4] = {1, 1, 1, 1};
-alignas(16) static constexpr u32 s_vu_soft_exp_24[4] = {24, 24, 24, 24};
-alignas(16) static constexpr u32 s_vu_soft_exp_33[4] = {33, 33, 33, 33};
+static constexpr const u32 (&s_vu_soft_zero)[4] = s_vu_soft_hot.zero;
+static constexpr const u32 (&s_vu_soft_one)[4] = s_vu_soft_hot.one;
+static constexpr const u32 (&s_vu_soft_exp_24)[4] = s_vu_soft_hot.exp_24;
+static constexpr const u32 (&s_vu_soft_exp_33)[4] = s_vu_soft_hot.exp_33;
 alignas(16) static constexpr u32 s_vu_soft_exp_255[4] = {255, 255, 255, 255};
 alignas(16) static constexpr u32 s_vu_soft_all_ones[4] = {0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff};
-alignas(16) static constexpr u32 s_vu_soft_sign[4] = {0x80000000, 0x80000000, 0x80000000, 0x80000000};
-alignas(16) static constexpr u32 s_vu_soft_abs[4] = {0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff};
-alignas(16) static constexpr u32 s_vu_soft_max_finite[4] = {0x7f7fffff, 0x7f7fffff, 0x7f7fffff, 0x7f7fffff};
-alignas(16) static constexpr u32 s_vu_soft_max_safe[4] = {0x7f7ffffe, 0x7f7ffffe, 0x7f7ffffe, 0x7f7ffffe};
+static constexpr const u32 (&s_vu_soft_sign)[4] = s_vu_soft_hot.sign;
+static constexpr const u32 (&s_vu_soft_abs)[4] = s_vu_soft_hot.abs;
+static constexpr const u32 (&s_vu_soft_max_finite)[4] = s_vu_soft_hot.max_finite;
+static constexpr const u32 (&s_vu_soft_max_safe)[4] = s_vu_soft_hot.max_safe;
 // Ea + Eb > 380: the product exponent before normalisation is at least 254.
 alignas(16) static constexpr u32 s_vu_soft_exp_sum_380[4] = {380, 380, 380, 380};
-alignas(16) static constexpr u32 s_vu_soft_safe_range_biased_max[4] = {0xfefffffe, 0xfefffffe, 0xfefffffe, 0xfefffffe};
+static constexpr const u32 (&s_vu_soft_safe_range_biased_max)[4] = s_vu_soft_hot.safe_range_biased_max;
 alignas(16) static constexpr u32 s_vu_soft_finite_range_biased_max[4] = {0xfeffffff, 0xfeffffff, 0xfeffffff, 0xfeffffff};
 alignas(16) static constexpr u32 s_vu_soft_exp_field[4] = {0x7f800000, 0x7f800000, 0x7f800000, 0x7f800000};
 alignas(16) static constexpr u32 s_vu_soft_exp_field_253[4] = {0x7e800000, 0x7e800000, 0x7e800000, 0x7e800000};
-alignas(16) static constexpr u32 s_vu_soft_exp_mask[4] = {0xff, 0xff, 0xff, 0xff};
-alignas(16) static constexpr u32 s_vu_soft_mantissa[4] = {0x7fffff, 0x7fffff, 0x7fffff, 0x7fffff};
+static constexpr const u32 (&s_vu_soft_exp_mask)[4] = s_vu_soft_hot.exp_mask;
+static constexpr const u32 (&s_vu_soft_mantissa)[4] = s_vu_soft_hot.mantissa;
 // PS2 Booth recoding reads only bits -1..15 of the second (Ft) mantissa: with those zero every
 // partial product is zero and the full product has bit 15 clear, so MUL needs no correction
 // (the broadcast paths already test this; avx512-validation EE closed forms show the same rule).
-alignas(16) static constexpr u32 s_vu_soft_low_16[4] = {0xffff, 0xffff, 0xffff, 0xffff};
-alignas(16) static constexpr u32 s_vu_soft_hidden_bit[4] = {0x800000, 0x800000, 0x800000, 0x800000};
-alignas(16) static constexpr u32 s_vu_soft_float_one[4] = {0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000};
-alignas(16) static constexpr u32 s_vu_soft_borrow_limit[4] = {0x7fff, 0x7fff, 0x7fff, 0x7fff};
+static constexpr const u32 (&s_vu_soft_low_16)[4] = s_vu_soft_hot.low_16;
+static constexpr const u32 (&s_vu_soft_hidden_bit)[4] = s_vu_soft_hot.hidden_bit;
+static constexpr const u32 (&s_vu_soft_float_one)[4] = s_vu_soft_hot.float_one;
+static constexpr const u32 (&s_vu_soft_borrow_limit)[4] = s_vu_soft_hot.borrow_limit;
 alignas(16) static constexpr u8 s_vu_soft_lane_mask[16] = {0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15};
 alignas(16) static constexpr u8 s_vu_soft_booth_decode_bytes[16] = {0, 1, 1, 2, 0x12, 0x11, 0x11, 0};
 alignas(16) static constexpr u32 s_vu_soft_magnitude[4] = {7, 7, 7, 7};

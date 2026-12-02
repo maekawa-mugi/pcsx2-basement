@@ -30,7 +30,7 @@ lower = (root / "pcsx2/x86/microVU_Lower.inl").read_text()
 vu = (root / "pcsx2/x86/microVU.h").read_text()
 ee = (root / "pcsx2/x86/iFPU.cpp").read_text()
 output = [upper[upper.index("struct VuSoftFmacJitResult"):upper.index("//------------------------------------------------------------------")]]
-output += [upper[upper.index("alignas(4) static constexpr u32 s_vu_soft_truncate_mxcsr"):upper.index("// Note: If modXYZW")]]
+output += [upper[upper.index("// The constants the SoftFloat fast paths use most"):upper.index("// Note: If modXYZW")]]
 output += [vu[vu.index("struct alignas(16) microVUSoftBoothCacheEntry"):vu.index("struct microVU\n")]]
 fields = vu[vu.index("\tconst void* softMulExact;"):vu.index("\tu8* resumePtrXG;")]
 output += ["struct microVU { u32 index = 0;\n" + fields + "};\n"]

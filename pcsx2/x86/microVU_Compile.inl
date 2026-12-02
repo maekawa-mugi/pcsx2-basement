@@ -691,9 +691,31 @@ static void mvuPreloadRegisters(microVU& mVU, u32 endCount)
 	mVU.code = orig_code;
 }
 
+// Micro-mode blocks only run under mVUdispatcherAB/CD, which load RDATAPTR (rbp) with
+// s_vu_soft_hot_base; constants in that pool are then emitted as [rbp+disp8]. Macro mode (COP2)
+// never comes through here: in EE code rbp is the fastmem base. PCSX2_VU_NO_DATAPTR=1 turns it off.
+class mVUDataPtrScope
+{
+public:
+	mVUDataPtrScope()
+		: m_saved(xGetDataPtr())
+	{
+		static const bool disabled = [] {
+			const char* env = std::getenv("PCSX2_VU_NO_DATAPTR");
+			return env && env[0] == '1';
+		}();
+		xSetDataPtr(disabled ? nullptr : const_cast<void*>(s_vu_soft_hot_base));
+	}
+	~mVUDataPtrScope() { xSetDataPtr(m_saved); }
+
+private:
+	u8* m_saved;
+};
+
 void* mVUcompile(microVU& mVU, u32 startPC, uptr pState)
 {
 	const x86Emitter::PoisonCallClobbersScope poison_call_clobbers_scope;
+	const mVUDataPtrScope data_ptr_scope;
 	microFlagCycles mFC;
 	u8* thisPtr = x86Ptr;
 	const u32 endCount = (((microRegInfo*)pState)->blockType) ? 1 : (mVU.microMemSize / 8);

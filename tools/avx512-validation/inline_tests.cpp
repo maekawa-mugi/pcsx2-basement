@@ -172,6 +172,8 @@ namespace UpperSoftInline
 		bool ft0 = false; // Ft = VF0 (x/y/z = 0, w = 1.0): the times-zero / times-one lowerings
 	};
 
+	static u32 g_data_ptr_toggle = 0;
+
 	using Block = void (*)();
 
 	static Block EmitBlock(microVU& vu, HarnessRegAlloc& alloc, const Config& c)
@@ -199,6 +201,14 @@ namespace UpperSoftInline
 		for (int id : {3, 5, 12, 13, 14, 15})
 			xPUSH(xRegister64(id));
 		xSUB(rsp, 8);
+		// Every other block addresses the hot constants through RDATAPTR like micro-mode blocks do,
+		// so fast/exact/hinted comparisons cross the [rbp+disp8] and absolute encodings.
+		const bool data_ptr = (g_data_ptr_toggle++ & 1) != 0;
+		if (data_ptr)
+		{
+			xMOV64(RDATAPTR, reinterpret_cast<uptr>(s_vu_soft_hot_base));
+			xSetDataPtr(const_cast<void*>(s_vu_soft_hot_base));
+		}
 		// Soft-float VU blocks run entirely in the VU FPCR (truncate/DAZ/FTZ).
 		xSTMXCSR(ptr32[&g_host_mxcsr]);
 		xLDMXCSR(ptr32[&EmuConfig.Cpu.VU0FPCR.bitmask]);
@@ -235,6 +245,7 @@ namespace UpperSoftInline
 			mVUemitUpperInlineMulExactResult(vu, op, source, operand, destination, c.fast);
 		}
 		alloc.Flush();
+		xSetDataPtr(nullptr);
 
 		for (int i = 0; i < 4; i++)
 			xMOV(ptr32[&g_status[i]], xRegister32(12 + i));
@@ -492,6 +503,14 @@ namespace UpperSoftInline
 		for (int id : {3, 5, 12, 13, 14, 15})
 			xPUSH(xRegister64(id));
 		xSUB(rsp, 8);
+		// Every other block addresses the hot constants through RDATAPTR like micro-mode blocks do,
+		// so fast/exact/hinted comparisons cross the [rbp+disp8] and absolute encodings.
+		const bool data_ptr = (g_data_ptr_toggle++ & 1) != 0;
+		if (data_ptr)
+		{
+			xMOV64(RDATAPTR, reinterpret_cast<uptr>(s_vu_soft_hot_base));
+			xSetDataPtr(const_cast<void*>(s_vu_soft_hot_base));
+		}
 		xSTMXCSR(ptr32[&g_host_mxcsr]);
 		xLDMXCSR(ptr32[&EmuConfig.Cpu.VU0FPCR.bitmask]);
 		for (int i = 0; i < 4; i++)
@@ -508,6 +527,7 @@ namespace UpperSoftInline
 		const xmm destination = alloc.allocReg(destination_load, destination_reg, xyzw, !acc);
 		mVUemitUpperInlineMaddExactResult(vu, op, source, operand, accumulator, destination, allow_fast, false, hint_s, hint_o, false);
 		alloc.Flush();
+		xSetDataPtr(nullptr);
 
 		for (int i = 0; i < 4; i++)
 			xMOV(ptr32[&g_status[i]], xRegister32(12 + i));

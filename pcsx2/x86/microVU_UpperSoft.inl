@@ -371,11 +371,9 @@ static void mVUemitSoftSFlagWriteback(microVU& mVU, const x32& current, const x3
 		// Scatter the Z/S/U/O nibbles straight to their flag-register bits: current 0,1,2,3 -> 11,12,16,17
 		// and sticky 0,1,2,3 -> 3,4,22,23 (same as the shift/mask sequence below, 6 instead of 14
 		// instructions; this runs after every soft FMAC whose status is live). Needs proper testing.
-		alignas(4) static constexpr u32 s_status_current_bits = 0x00031800;
-		alignas(4) static constexpr u32 s_status_sticky_bits = 0x00c00018;
-		xPDEP(eax, current, ptr32[&s_status_current_bits]);
+		xPDEP(eax, current, ptr32[&s_vu_soft_hot.status_current_bits]);
 		xOR(status, eax);
-		xPDEP(eax, sticky, ptr32[&s_status_sticky_bits]);
+		xPDEP(eax, sticky, ptr32[&s_vu_soft_hot.status_sticky_bits]);
 		xOR(status, eax);
 		return;
 	}

@@ -164,12 +164,14 @@ namespace x86Emitter
 
 	extern void xSetPtr(void* ptr);
 	extern void xSetTextPtr(void* ptr);
+	extern void xSetDataPtr(void* ptr);
 	extern void xAlignPtr(uint bytes);
 	extern void xAdvancePtr(uint bytes);
 	extern void xAlignCallTarget();
 
 	extern u8* xGetPtr();
 	extern u8* xGetTextPtr();
+	extern u8* xGetDataPtr();
 	extern u8* xGetAlignedCallTarget();
 
 	extern JccComparisonType xInvertCond(JccComparisonType src);
@@ -685,6 +687,10 @@ extern const xRegister32
 
 /// Holds a pointer to program text at all times so we don't need to be within 2GB of text
 static constexpr const xAddressReg& RTEXTPTR = rbx;
+
+/// While xSetDataPtr() is set, the generated code must keep this register pointing at that address
+/// (microVU micro mode keeps its hot SoftFloat constants there; the EE uses rbp for fastmem).
+static constexpr const xAddressReg& RDATAPTR = rbp;
 
 	// clang-format on
 

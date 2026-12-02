@@ -76,6 +76,10 @@ void mVUdispatcherAB(mV)
 		xMOV(gprF2, ptr32[&mVU.regs().micro_statusflags[2]]);
 		xMOV(gprF3, ptr32[&mVU.regs().micro_statusflags[3]]);
 
+		// Micro-mode blocks address the hot SoftFloat constants as [RDATAPTR+disp8] (see
+		// s_vu_soft_hot and mVUcompile). rbp is saved by the frame above and callee-saved in C.
+		xMOV64(RDATAPTR, reinterpret_cast<uptr>(s_vu_soft_hot_base));
+
 		// AVX-512 VF home registers (see microVFHomeMap). Loaded unconditionally when
 		// the host supports them, so a later SoftFloat toggle cannot leave stale homes.
 		mVUloadVFHomes(mVU.index);
@@ -119,6 +123,7 @@ void mVUdispatcherCD(mV)
 
 		mVUrestoreRegs(mVU);
 		mVUloadVFHomes(mVU.index); // regAlloc state at generation time may not enable homes
+		xMOV64(RDATAPTR, reinterpret_cast<uptr>(s_vu_soft_hot_base));
 		xMOV(gprF0, ptr32[&mVU.regs().micro_statusflags[0]]);
 		xMOV(gprF1, ptr32[&mVU.regs().micro_statusflags[1]]);
 		xMOV(gprF2, ptr32[&mVU.regs().micro_statusflags[2]]);

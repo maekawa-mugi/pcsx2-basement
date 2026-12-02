@@ -247,3 +247,58 @@ TEST(EVEXZydis, LegacyAndVEXBaseRegisters)
 			}
 	use_avx = saved_avx;
 }
+
+// Absolute operands near xSetDataPtr()/xSetTextPtr(): legacy/VEX take [rbp/rbx + disp8] within +-128 bytes,
+// EVEX takes the compressed disp8*16 form within +-2 KB (never an unscaled disp8), and anything further
+// keeps the absolute encoding. Every form must decode to base + displacement == the requested address.
+TEST(EVEXZydis, DataAndTextPointerForms)
+{
+	alignas(64) static u8 pool[8192];
+	u8* const base_ptr = pool + 4096;
+	const bool saved_avx = use_avx;
+	for (const bool data : {true, false})
+	{
+		xSetDataPtr(data ? base_ptr : nullptr);
+		xSetTextPtr(data ? nullptr : base_ptr);
+		const ZydisRegister want_base = data ? ZYDIS_REGISTER_RBP : ZYDIS_REGISTER_RBX;
+		for (const sptr offset : {sptr(0), sptr(16), sptr(-128), sptr(112), sptr(120), sptr(128), sptr(-144), sptr(2032), sptr(-2048), sptr(2048), sptr(-2064), sptr(4)})
+		{
+			const uptr target = reinterpret_cast<uptr>(base_ptr) + offset;
+			const auto check = [&](const char* name, const std::function<void()>& emit, int mem_index, bool evex) {
+				Decoded dec;
+				ASSERT_TRUE(Decode(emit, dec)) << name << ": " << EmittedHex();
+				ASSERT_EQ(dec.insn.length, dec.emitted) << name;
+				const ZydisDecodedOperand& m = *dec.ops[mem_index];
+				ASSERT_EQ(m.type, ZYDIS_OPERAND_TYPE_MEMORY) << name;
+				const bool near = evex ? (offset % 16 == 0 && offset >= -2048 && offset <= 2032) : (offset >= -128 && offset <= 127);
+				if (m.mem.base == want_base)
+				{
+					EXPECT_EQ(m.mem.disp.value, offset) << name << " data " << data << " offset " << offset << ": " << EmittedHex();
+					if (data)
+						EXPECT_TRUE(near) << name << " used rbp for offset " << offset;
+				}
+				else
+				{
+					EXPECT_FALSE(data && near) << name << " missed the rbp form for offset " << offset << ": " << EmittedHex();
+					EXPECT_NE(m.mem.base, ZYDIS_REGISTER_RBP) << name;
+					ZyanU64 absolute = 0;
+					ASSERT_TRUE(ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&dec.insn, &m, reinterpret_cast<ZyanU64>(s_code), &absolute))) << name;
+					EXPECT_EQ(absolute, target) << name << " offset " << offset;
+				}
+			};
+			for (const bool avx : {false, true})
+			{
+				use_avx = avx;
+				check("PAND", [&] { xPAND(xmm3, ptr128[(void*)target]); }, avx ? 2 : 1, false);
+				check("MOV", [&] { xMOV(ecx, ptr32[(void*)target]); }, 1, false);
+			}
+			use_avx = true;
+			check("PDEP", [&] { xPDEP(eax, ecx, ptr32[(void*)target]); }, 2, false);
+			check("VPTERNLOGD", [&] { xVPTERNLOGD(xmm17, xmm2, ptr128[(void*)target], 0x54); }, 2, true);
+			check("VPCMPD", [&] { xVPCMPD(k1, xmm20, ptr128[(void*)target], 6); }, 2, true);
+		}
+	}
+	xSetDataPtr(nullptr);
+	xSetTextPtr(nullptr);
+	use_avx = saved_avx;
+}

@@ -755,7 +755,10 @@ public:
 		}
 
 		gprMap[RTEXTPTR.GetId()].usable = !xGetTextPtr();
-		gprMap[RFASTMEMBASE.GetId()].usable = !cop2mode || !CHECK_FASTMEM;
+		// Micro-mode blocks keep RDATAPTR (= rbp, the EE's fastmem base) on the SoftFloat constant
+		// pool while xSetDataPtr() is set (see mVUDataPtrScope), so it is not a VI register then.
+		static_assert(&RDATAPTR == &RFASTMEMBASE);
+		gprMap[RFASTMEMBASE.GetId()].usable = (!cop2mode || !CHECK_FASTMEM) && !xGetDataPtr();
 	}
 
 	int getXmmCount()

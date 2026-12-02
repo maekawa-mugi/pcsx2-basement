@@ -21,7 +21,7 @@ output = []
 # Instruction-field macros and fixed host registers used by microVU.
 output.append(misc[misc.index("#define _Ft_ "):misc.index("// Function Params")])
 output.append(upper[upper.index("struct VuSoftFmacJitResult"):upper.index("//------------------------------------------------------------------")])
-output.append(upper[upper.index("alignas(4) static constexpr u32 s_vu_soft_truncate_mxcsr"):upper.index("// Note: If modXYZW")])
+output.append(upper[upper.index("// The constants the SoftFloat fast paths use most"):upper.index("// Note: If modXYZW")])
 output.append(vu[vu.index("struct alignas(16) microVUSoftBoothCacheEntry"):vu.index("struct microVU\n")])
 fields = vu[vu.index("\tconst void* softMulExact;"):vu.index("\tu8* resumePtrXG;")]
 output.append("struct microVU\n{\n\talignas(16) u32 macFlag[4] = {};\n\tu32 index = 0;\n\tu32 cop2 = 0;\n"

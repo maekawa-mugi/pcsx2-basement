@@ -50,6 +50,7 @@
 
 thread_local u8* x86Ptr;
 thread_local u8* xTextPtr;
+thread_local u8* xDataPtr;
 thread_local XMMSSEType g_xmmtypes[iREGCNT_XMM_EVEX] = {XMMT_INT};
 
 bool x86Emitter::use_avx;
@@ -308,11 +309,20 @@ const xRegister32
 		xWrite8((ss << 6) | (index << 3) | base);
 	}
 
-	void EmitSibMagic(uint regfield, const void* address, int extraRIPOffset)
+	// allowDataDisp8 is false for EVEX, whose disp8 is scaled (EmitSibMagicEVEX handles RDATAPTR itself).
+	static void EmitSibMagicAbsolute(uint regfield, const void* address, int extraRIPOffset, bool allowDataDisp8)
 	{
 		sptr displacement = (sptr)address;
 		sptr textRelative = (sptr)address - (sptr)xTextPtr;
+		sptr dataRelative = (sptr)address - (sptr)xDataPtr;
 		sptr ripRelative = (sptr)address - ((sptr)x86Ptr + sizeof(s8) + sizeof(s32) + extraRIPOffset);
+		// A constant in the small pool that RDATAPTR points into (3 bytes shorter than disp32).
+		if (allowDataDisp8 && xDataPtr && dataRelative == (s8)dataRelative)
+		{
+			ModRM(1, regfield, RDATAPTR.GetId());
+			xWrite<s8>((s8)dataRelative);
+			return;
+		}
 		// Can we use an 8-bit offset from the text pointer?
 		if (textRelative == (s8)textRelative && xTextPtr)
 		{
@@ -340,6 +350,11 @@ const xRegister32
 		}
 
 		xWrite<s32>((s32)displacement);
+	}
+
+	void EmitSibMagic(uint regfield, const void* address, int extraRIPOffset)
+	{
+		EmitSibMagicAbsolute(regfield, address, extraRIPOffset, true);
 	}
 
 	//////////////////////////////////////////////////////////////////////////////////////////
@@ -734,25 +749,34 @@ const xRegister32
 		{
 			if (info.Index.IsEmpty())
 			{
-				// EmitSibMagic may pick [RTEXTPTR + disp8], but EVEX scales disp8 by the
-				// tuple size. Use the compressed form when it fits, else the disp32 forms.
-				const sptr textRelative = info.Displacement - reinterpret_cast<sptr>(xGetTextPtr());
-				if (xGetTextPtr() && textRelative == static_cast<s8>(textRelative))
+				// EmitSibMagic may pick [RTEXTPTR/RDATAPTR + disp8], but EVEX scales disp8 by the
+				// tuple size. Use the compressed form when it fits (this reaches +-128 tuples, e.g.
+				// +-2 KB of 16-byte operands), else the disp32 forms.
+				const auto compressible = [tuple_scale](sptr relative) {
+					return tuple_scale != 0 && (relative % static_cast<sptr>(tuple_scale)) == 0 &&
+						is_s8(relative / static_cast<sptr>(tuple_scale));
+				};
+				const sptr dataRelative = info.Displacement - reinterpret_cast<sptr>(xDataPtr);
+				if (xDataPtr && compressible(dataRelative))
 				{
-					if (tuple_scale != 0 && (textRelative % static_cast<sptr>(tuple_scale)) == 0 &&
-						is_s8(textRelative / static_cast<sptr>(tuple_scale)))
-					{
-						ModRM(1, regfield, RTEXTPTR.GetId());
-						xWrite<s8>(static_cast<s8>(textRelative / static_cast<sptr>(tuple_scale)));
-					}
-					else
-					{
-						ModRM(2, regfield, RTEXTPTR.GetId());
-						xWrite<s32>(static_cast<s32>(textRelative));
-					}
+					ModRM(1, regfield, RDATAPTR.GetId());
+					xWrite<s8>(static_cast<s8>(dataRelative / static_cast<sptr>(tuple_scale)));
 					return;
 				}
-				EmitSibMagic(regfield, reinterpret_cast<void*>(info.Displacement), extraRIPOffset);
+				const sptr textRelative = info.Displacement - reinterpret_cast<sptr>(xGetTextPtr());
+				if (xGetTextPtr() && compressible(textRelative))
+				{
+					ModRM(1, regfield, RTEXTPTR.GetId());
+					xWrite<s8>(static_cast<s8>(textRelative / static_cast<sptr>(tuple_scale)));
+					return;
+				}
+				if (xGetTextPtr() && textRelative == static_cast<s8>(textRelative))
+				{
+					ModRM(2, regfield, RTEXTPTR.GetId());
+					xWrite<s32>(static_cast<s32>(textRelative));
+					return;
+				}
+				EmitSibMagicAbsolute(regfield, reinterpret_cast<void*>(info.Displacement), extraRIPOffset, false);
 				return;
 			}
 
@@ -935,6 +959,18 @@ const xRegister32
 	__emitinline void xSetTextPtr(void* ptr)
 	{
 		xTextPtr = (u8*)ptr;
+	}
+
+	// Assigns the constant pool address that RDATAPTR holds while the code being emitted runs
+	// (nullptr: none). Absolute operands within disp8 of it are encoded relative to RDATAPTR.
+	__emitinline void xSetDataPtr(void* ptr)
+	{
+		xDataPtr = (u8*)ptr;
+	}
+
+	__emitinline u8* xGetDataPtr()
+	{
+		return xDataPtr;
 	}
 
 	// Retrieves the current emitter buffer target address.
