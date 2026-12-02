@@ -1110,7 +1110,26 @@ static void mechaDecryptBytes(u32 madr, int size)
 	const int doShift = (cdvd.decSet) & 2;
 
 	u8* curval = iopPhysMem(madr);
-	for (int i = 0; i < size; ++i, ++curval)
+	int i = 0;
+
+	// Eight bytes at a time (SWAR): XOR with the broadcast key, then rotate each byte right by shiftAmount.
+	// Same result as the byte loop below, which handles the tail (ANN-06/07, needs proper testing).
+	{
+		const u64 key = u64(cdvd.Key[4]) * 0x0101010101010101ull;
+		const u64 low = u64(0xffu >> shiftAmount) * 0x0101010101010101ull; // bits that stay after >> shiftAmount
+		for (; i + 8 <= size; i += 8, curval += 8)
+		{
+			u64 v;
+			std::memcpy(&v, curval, sizeof(v));
+			if (doXor)
+				v ^= key;
+			if (doShift)
+				v = ((v >> shiftAmount) & low) | ((v << (8 - shiftAmount)) & ~low);
+			std::memcpy(curval, &v, sizeof(v));
+		}
+	}
+
+	for (; i < size; ++i, ++curval)
 	{
 		if (doXor)
 			*curval ^= cdvd.Key[4];
