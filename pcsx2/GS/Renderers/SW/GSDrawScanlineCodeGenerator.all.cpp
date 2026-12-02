@@ -3277,14 +3277,26 @@ void GSDrawScanlineCodeGenerator::WritePixelK(const XYm& src_, const AddressReg&
 	// Pixel mask (one bit per pixel) -> per-pixel dword mask -> moved to the same dword slots as the data
 	// -> byte mask limited to the bytes actually written (24-bit pixels skip the top byte). Needs proper testing.
 	RegExp base = _m_local__gd__vm + addr * 2;
-	const Xbyak::Zmm data(src_.getIdx()), maskv(31), index(30);
+	const Xbyak::Zmm data(src_.getIdx()), index(30);
 	const Xbyak::Opmask k(1);
-	actual.vpmovm2d(Xbyak::Ymm(31), kpix);
+	// Spread the pixel bits to the write mask with PDEP instead of vpmovm2d + vpermd + vptestmb (GS-18/19, needs proper testing).
 	actual.vmovdqa64(index, ptr[_m_const + offsetof(GSScanlineConstantData256B, m_wp_dwords)]);
-	actual.vpermd(maskv, index, maskv);
-	actual.vptestmb(k, maskv, ptr[_m_const + offsetof(GSScanlineConstantData256B, m_wp_bmask) + psm * 64]);
 	actual.vpermd(data, index, data);
-	actual.vmovdqu8(ptr[base] | k, data);
+	if (psm == 0)
+	{
+		actual.kmovd(eax, kpix);
+		actual.pdep(eax, eax, ptr[_m_const + offsetof(GSScanlineConstantData256B, m_wp_pdep)]);
+		actual.kmovw(k, eax);
+		actual.vmovdqu32(ptr[base] | k, data);
+	}
+	else
+	{
+		actual.kmovd(eax, kpix);
+		actual.pdep(rax, rax, ptr[_m_const + offsetof(GSScanlineConstantData256B, m_wp_pdep) + 8]);
+		actual.imul(rax, rax, 7);
+		actual.kmovq(k, rax);
+		actual.vmovdqu8(ptr[base] | k, data);
+	}
 }
 #endif
 
