@@ -463,8 +463,18 @@ static void mVU_FMACa(microVU& mVU, int recPass, int opCase, int opType, bool is
 		if (clampType & cFt) mVUclamp2(mVU, Ft, xEmptyReg, _X_Y_Z_W);
 		if (clampType & cFs) mVUclamp2(mVU, Fs, xEmptyReg, _X_Y_Z_W);
 
-		if (_XYZW_SS) SSE_SS[opType](mVU, Fs, Ft, xEmptyReg, xEmptyReg);
-		else          SSE_PS[opType](mVU, Fs, Ft, xEmptyReg, xEmptyReg);
+		// MAX/MINI where one operand is VF00 (every component, or any broadcast of it, has its sign bit
+		// clear): PS2 sign-magnitude order then equals a signed compare of the raw bits, so one PMAXSD/PMINSD
+		// replaces the sign-corrected compare + blend kernel (ANN-01, needs proper testing).
+		const bool minmax_known_nonneg_operand = !_XYZW_SS && (opType == 3 || opType == 4) &&
+			((opCase == 1 && (_Fs_ == 0 || _Ft_ == 0)) || (opCase == 2 && _Ft_ == 0));
+		if (minmax_known_nonneg_operand)
+		{
+			if (opType == 3) xPMAX.SD(Fs, Ft);
+			else             xPMIN.SD(Fs, Ft);
+		}
+		else if (_XYZW_SS) SSE_SS[opType](mVU, Fs, Ft, xEmptyReg, xEmptyReg);
+		else               SSE_PS[opType](mVU, Fs, Ft, xEmptyReg, xEmptyReg);
 
 		if (isACC)
 		{
