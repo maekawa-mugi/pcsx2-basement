@@ -444,6 +444,15 @@ void GSDrawScanlineCodeGenerator::Generate()
 
 	mov(_m_local__gd, _rip_local(gd));
 
+#if USING_YMM
+	if (hasAVX512)
+	{
+		// k6 = 0x55: the even qwords of a 64-byte span, used by ReadPixel's masked load + compress.
+		mov(eax, 0x55);
+		actual.kmovw(Xbyak::Opmask(6), eax);
+	}
+#endif
+
 	if (need_clut)
 	{
 		mov(_m_local__gd__clut, _rip_global(clut));
@@ -3243,6 +3252,15 @@ void GSDrawScanlineCodeGenerator::ReadPixel(const XYm& dst, const XYm& tmp, cons
 	movq(dst, qword[base]);
 	movhps(dst, qword[base + 8 * 2]);
 #else
+	if (hasAVX512)
+	{
+		// Eight dwords live at qwords 0,2,4,6 of the 64-byte span: masked load (only those qwords are
+		// touched, so no new overread) + compress into the low YMM. Needs proper testing.
+		const Xbyak::Zmm dstZ(dst.getIdx());
+		actual.vmovdqu64(dstZ | Xbyak::Opmask(6) | actual.T_z, ptr[base]);
+		actual.vpcompressq(dstZ | Xbyak::Opmask(6) | actual.T_z, dstZ);
+		return;
+	}
 	Xmm dstXmm = Xmm(dst.getIdx());
 	Xmm tmpXmm = Xmm(tmp.getIdx());
 	movq(dstXmm, qword[base]);
