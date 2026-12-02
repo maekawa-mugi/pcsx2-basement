@@ -4190,6 +4190,8 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		// SF-09: with k-masks, the product underflow guard and the ACC input guard are adjacent and
 		// share one fallback target, so combine them into one predicate and one branch. Only safe
 		// operations (a sign flip, a copy, an AND) sit between them. Needs proper testing.
+		// SF-09 (cont.): the same for the flush-to-zero exponent guard and the exponent-gap guard.
+		const bool defer_exponent_guard = use_avx512_stackless_masks && flush_to_zero;
 		const bool defer_product_guard = use_avx512_stackless_masks && !flush_to_zero &&
 			!use_identity_stackless_madd && !accumulator_nonextended;
 		if (!use_identity_stackless_madd)
@@ -4336,7 +4338,10 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			{
 				xVPCMPD(k2, native_work, ptr128[s_vu_soft_exp_field_253], 6);
 				xVPCMPD(k3, native_invalid, ptr128[s_vu_soft_exp_field_253], 6);
-				xKORTESTW(k2, k3);
+				if (defer_exponent_guard)
+					xKORW(k5, k2, k3); // branched on together with the exponent-gap guard below
+				else
+					xKORTESTW(k2, k3);
 			}
 			else
 			{
@@ -4344,7 +4349,8 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 				xPCMP.GTD(native_power, ptr128[s_vu_soft_exp_field_253]);
 				xPTEST(native_power, native_power);
 			}
-			stackless_result_failed.emplace(Jcc_NotZero);
+			if (!defer_exponent_guard)
+				stackless_result_failed.emplace(Jcc_NotZero);
 		}
 		// The complete path owns nonzero-product exponent gaps above 24 and
 		// their exact mixed-lane rounding behavior.
@@ -4354,7 +4360,10 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		if (use_avx512_stackless_masks)
 		{
 			xVPCMPD(k2, native_power, ptr128[s_vu_soft_exp_24], 6);
-			xKTESTW(k2, k2);
+			if (defer_exponent_guard)
+				xKORTESTW(k5, k2); // ZF = no exponent-above-253 lane and no gap-above-24 lane
+			else
+				xKTESTW(k2, k2);
 		}
 		else
 		{
