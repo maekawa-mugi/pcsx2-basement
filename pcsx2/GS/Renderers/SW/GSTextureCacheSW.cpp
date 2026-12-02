@@ -225,7 +225,9 @@ bool GSTextureCacheSW::Texture::Update(const GSVector4i& rect)
 	if (!m_buff)
 	{
 		const u32 pitch = (1 << m_tw) << shift;
-		const size_t size = pitch * th * 4;
+		// The 4-bit CLUT JIT can read the aligned 32-byte group containing a
+		// texel. Keep the final group readable even with an overridden pitch.
+		const size_t size = pitch * th * 4 + (psm.pal == 16 ? VECTOR_ALIGNMENT : 0);
 
 		m_buff = _aligned_malloc(size, VECTOR_ALIGNMENT);
 		if (!m_buff)

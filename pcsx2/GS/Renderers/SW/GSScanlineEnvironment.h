@@ -58,6 +58,7 @@ union GSScanlineSelector
 		u32 zequal : 1; // 56
 		u32 breakpoint : 1; // Insert a trap to stop the program, helpful to stop debugger on a program
 		u32 lodz : 1; // 58 (lcm && trilinear && lerp weight between mip levels is zero: skip the second level)
+		u32 tlu4 : 1; // 16-entry palette with byte-expanded 4-bit texels
 	};
 
 	struct

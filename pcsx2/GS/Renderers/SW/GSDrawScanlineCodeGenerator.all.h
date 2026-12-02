@@ -111,6 +111,8 @@ private:
 	/// AVX-512 mask-register path (GS15): the reject mask lives in a k register instead of _test.
 	/// Needs proper testing; only used when hasAVX512 && !notest.
 	bool useKMask() const { return hasAVX512 && !m_sel.notest; }
+	bool useRegisterCLUT() const { return hasAVX512 && m_sel.tlu && m_sel.tlu4 && !use_lod && !m_sel.ltf; }
+	const Ymm clut_lo{28}, clut_hi{29}; // Read-only across the generated scanline loop.
 	void alltrueK();
 	void WritePixelK(const XYm& src_, const AddressReg& addr, const Xbyak::Opmask& kpix, int psm);
 #endif

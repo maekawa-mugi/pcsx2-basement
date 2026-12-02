@@ -7,6 +7,9 @@
 #include "GS/GSUtil.h"
 
 #include "common/StringUtil.h"
+#ifdef ARCH_X86
+#include "GS/Renderers/SW/GSNewCodeGenerator.h"
+#endif
 
 MULTI_ISA_UNSHARED_IMPL;
 
@@ -1114,6 +1117,12 @@ bool GSRendererSW::GetScanlineGlobalData(SharedData* data)
 			CalculatePrimitiveCoversWithoutGaps();
 
 			bool mipmap = IsMipMapActive();
+#ifdef ARCH_X86
+			gd.sel.tlu4 = primclass == GS_SPRITE_CLASS && gd.sel.fst && !mipmap && !gd.sel.ltf &&
+				GSLocalMemory::m_psm[context->TEX0.PSM].pal == 16 &&
+				g_cpu.vectorISA >= ProcessorFeatures::VectorISA::AVX2 && x86Emitter::avx512.HasCore() &&
+				!GSNewCodeGenerator::SoftwareJitAVX512Disabled();
+#endif
 
 			GIFRegTEX0 TEX0 = m_context->GetSizeFixedTEX0(m_vt.m_min.t.xyxy(m_vt.m_max.t), m_vt.IsLinear(), mipmap);
 

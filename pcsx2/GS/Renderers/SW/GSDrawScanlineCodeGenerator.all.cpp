@@ -445,7 +445,16 @@ void GSDrawScanlineCodeGenerator::Generate()
 	mov(_m_local__gd, _rip_local(gd));
 
 	if (need_clut)
+	{
 		mov(_m_local__gd__clut, _rip_global(clut));
+#if USING_YMM
+		if (useRegisterCLUT())
+		{
+			actual.vmovdqu32(clut_lo, ptr[_m_local__gd__clut]);
+			actual.vmovdqu32(clut_hi, ptr[_m_local__gd__clut + 32]);
+		}
+#endif
+	}
 
 	Init();
 
@@ -3509,6 +3518,31 @@ void GSDrawScanlineCodeGenerator::ReadTexelImplYmm(
 	const Ymm t1[]  = { d1,   d2s0, d3s1,   s2 };
 	const Ymm t2[]  = { tmp,  tmp,  tmp,  tmp  };
 
+#if USING_YMM
+	const bool clut_block_lookup = useRegisterCLUT() && pixels == 1;
+	Label clut_done;
+	if (clut_block_lookup)
+	{
+		Label clut_scalar;
+		const Xbyak::Opmask outside(5);
+		movd(eax, Xmm(d2s0.getIdx()));
+		and_(eax, -32);
+		actual.vpbroadcastd(tmp, eax);
+		actual.vpxor(tmp, tmp, d2s0);
+		actual.vpsrld(d1, tmp, 5);
+		actual.vptestmd(outside, d1, d1);
+		actual.kortestb(outside, outside);
+		actual.jnz(clut_scalar, Xbyak::CodeGenerator::T_NEAR);
+		// All eight byte indices belong to the same aligned group. Each
+		// dword's low byte selects a texel; VPERMI2D uses its low four bits.
+		actual.vmovdqu32(d0, ptr[_m_local__gd__tex + rax]);
+		actual.vpermb(d0, tmp, d0);
+		actual.vpermi2d(d0, clut_lo, clut_hi);
+		actual.jmp(clut_done, Xbyak::CodeGenerator::T_NEAR);
+		actual.L(clut_scalar);
+	}
+#endif
+
 	bool texInRBX = false;
 	if (use_lod && m_sel.lcm)
 	{
@@ -3585,6 +3619,10 @@ void GSDrawScanlineCodeGenerator::ReadTexelImplYmm(
 			}
 		}
 	}
+#if USING_YMM
+	if (clut_block_lookup)
+		actual.L(clut_done);
+#endif
 }
 
 void GSDrawScanlineCodeGenerator::ReadTexelImplSSE4(
