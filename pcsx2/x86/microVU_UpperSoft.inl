@@ -4087,34 +4087,41 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 	// the compile-time allocator has already incorporated into its state.
 	if (emit_identity_compact)
 	{
+		// Times VF0.w = 1.0 with all lanes: the product is Fs. A PS2 zero Fs (E=0) fails the domain
+		// check below, so no product is zero on the success path (the old all-zero "product zero"
+		// vector only fed a no-op blend and a constant-zero Z bit). AVX-512 keeps the domain mask in
+		// k1 and blends with k2. Needs proper testing.
+		static const bool s_compact_no_kmask = [] {
+			const char* env = std::getenv("PCSX2_VU_SOFT_NO_KMASK");
+			return env && env[0] == '1';
+		}();
+		const bool use_k = x86Emitter::avx512.HasCore() && !s_compact_no_kmask;
 		if (switch_native_mxcsr)
 			xLDMXCSR(ptr32[&s_vu_soft_truncate_daz_ftz_mxcsr]);
-		const xmm& compact_domain = mVU.regAlloc->allocReg();
-		const xmm& compact_product_zero = mVU.regAlloc->allocReg();
+		const xmm compact_domain = use_k ? xEmptyReg : mVU.regAlloc->allocReg();
 
 		xTEST(ptr32[&mVU.regs().accflag], 0xf);
 		xForwardJNZ32 compact_acc_overflow_failed;
 		xMOVAPS(native_product, source);
-		xPXOR(compact_product_zero, compact_product_zero);
 		xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
 		xPSUB.D(native_work, ptr128[s_vu_soft_hidden_bit]);
 		xPXOR(native_work, ptr128[s_vu_soft_sign]);
-		xPCMP.GTD(native_work, ptr128[s_vu_soft_safe_range_biased_max]);
-		xMOVAPS(compact_domain, native_work);
+		if (use_k)
+			xVPCMPD(k1, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
+		else
+		{
+			xPCMP.GTD(native_work, ptr128[s_vu_soft_safe_range_biased_max]);
+			xMOVAPS(compact_domain, native_work);
+		}
 
 		if (needs_status_flags)
 		{
+			// Multiply-stage S; its Z is always clear here (see above).
 			xMOVMSKPS(eax, native_product);
-			xXOR(edx, edx);
+			xXOR(r9d, r9d);
 			xTEST(eax, eax);
-			xSETNZ(dl);
-			xSHL(edx, 1);
-			xMOV(r9d, edx);
-			xMOVMSKPS(eax, compact_product_zero);
-			xXOR(edx, edx);
-			xTEST(eax, eax);
-			xSETNZ(dl);
-			xOR(r9d, edx);
+			xSETNZ(r9b);
+			xSHL(r9d, 1);
 		}
 		if (op.IsKind(VuUpperFmacSoftKind::Msub))
 			xPXOR(native_product, ptr128[s_vu_soft_sign]);
@@ -4123,8 +4130,16 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		xPAND(native_work, native_operand, ptr128[s_vu_soft_abs]);
 		xPSUB.D(native_work, ptr128[s_vu_soft_hidden_bit]);
 		xPXOR(native_work, ptr128[s_vu_soft_sign]);
-		xPCMP.GTD(native_work, ptr128[s_vu_soft_finite_range_biased_max]);
-		xPOR(compact_domain, native_work);
+		if (use_k)
+		{
+			xVPCMPD(k2, native_work, ptr128[s_vu_soft_finite_range_biased_max], 6);
+			xKORW(k1, k1, k2);
+		}
+		else
+		{
+			xPCMP.GTD(native_work, ptr128[s_vu_soft_finite_range_biased_max]);
+			xPOR(compact_domain, native_work);
+		}
 		// Apply the PS2's exponent-distance truncation to the smaller term.
 		xPSRL.D(native_work, native_operand, 23);
 		xPAND(native_work, ptr128[s_vu_soft_exp_mask]);
@@ -4134,41 +4149,59 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		xPABS.D(native_invalid, native_work);
 		xPSUB.D(native_invalid, ptr128[s_vu_soft_one]);
 		xPMAX.SD(native_invalid, ptr128[s_vu_soft_zero]);
-		xPCMP.GTD(native_power, native_work, ptr128[s_vu_soft_zero]);
-		xPBLEND.VB(native_work, native_operand, native_product, native_power);
-		xPBLEND.VB(native_product, native_product, native_operand, native_power);
+		if (use_k)
+		{
+			xVPCMPD(k2, native_work, ptr128[s_vu_soft_zero], 6);
+			xVPBLENDMD(native_work, native_operand, native_product, k2);
+			xVPBLENDMD(native_product, native_product, native_operand, k2);
+		}
+		else
+		{
+			xPCMP.GTD(native_power, native_work, ptr128[s_vu_soft_zero]);
+			xPBLEND.VB(native_work, native_operand, native_product, native_power);
+			xPBLEND.VB(native_product, native_product, native_operand, native_power);
+		}
 		xVPSRLVD(native_work, native_work, native_invalid);
 		xVPSLLVD(native_work, native_work, native_invalid);
 		xADD.PS(native_product, native_work);
-		xPBLEND.VB(native_product, native_product, native_operand, compact_product_zero);
 
 		xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
 		xPSUB.D(native_work, ptr128[s_vu_soft_hidden_bit]);
 		xPXOR(native_work, ptr128[s_vu_soft_sign]);
-		xPCMP.GTD(native_work, ptr128[s_vu_soft_safe_range_biased_max]);
-		xPOR(native_work, compact_domain);
-		xPTEST(native_work, native_work);
+		if (use_k)
+		{
+			xVPCMPD(k2, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
+			xKORTESTW(k1, k2);
+		}
+		else
+		{
+			xPCMP.GTD(native_work, ptr128[s_vu_soft_safe_range_biased_max]);
+			xPOR(native_work, compact_domain);
+			xPTEST(native_work, native_work);
+		}
 		xForwardJNZ32 compact_domain_failed;
 
 		xMOVAPS(destination, native_product);
+		if (needs_mac_flags || needs_status_flags)
+			xMOVMSKPS(ecx, native_product);
+		if (needs_status_flags)
+		{
+			xXOR(edx, edx);
+			xTEST(ecx, ecx);
+			xSETNZ(dl);
+			xSHL(edx, 1);
+			xOR(r9d, edx);
+		}
 		if (needs_mac_flags)
 		{
-			xMOVMSKPS(ecx, native_product);
+			// No zero results here either (they fail the range check), so the MAC is the signs.
 			xMOVZX(ecx, ptr8[mVUemitTableAddress(s_vu_soft_lane_mask, rcx, 1)]);
 			xSHL(ecx, 4);
 			if (mFLAG.doFlag)
 				mVUallocMFLAGb(mVU, ecx, mFLAG.write);
 		}
 		if (needs_status_flags)
-		{
-			xMOVMSKPS(ecx, native_product);
-			xXOR(edx, edx);
-			xTEST(ecx, ecx);
-			xSETNZ(dl);
-			xSHL(edx, 1);
-			xOR(r9d, edx);
 			mVUemitSoftSFlagWriteback(mVU, edx, r9d);
-		}
 		if (op.WritesAcc())
 			xMOV(ptr32[&mVU.regs().accflag], 0);
 		if (switch_native_mxcsr)
@@ -4183,8 +4216,8 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		compact_domain_failed.SetTarget();
 		if (switch_native_mxcsr)
 			xLDMXCSR(ptr32[mVU.index == 0 ? &EmuConfig.Cpu.VU0FPCR.bitmask : &EmuConfig.Cpu.VU1FPCR.bitmask]);
-		mVU.regAlloc->clearNeeded(compact_product_zero);
-		mVU.regAlloc->clearNeeded(compact_domain);
+		if (!use_k)
+			mVU.regAlloc->clearNeeded(compact_domain);
 	}
 	else if (emit_register_fallback)
 	{
