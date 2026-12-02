@@ -57,6 +57,10 @@ alignas(16) static constexpr u32 s_vu_soft_exp_field[4] = {0x7f800000, 0x7f80000
 alignas(16) static constexpr u32 s_vu_soft_exp_field_253[4] = {0x7e800000, 0x7e800000, 0x7e800000, 0x7e800000};
 alignas(16) static constexpr u32 s_vu_soft_exp_mask[4] = {0xff, 0xff, 0xff, 0xff};
 alignas(16) static constexpr u32 s_vu_soft_mantissa[4] = {0x7fffff, 0x7fffff, 0x7fffff, 0x7fffff};
+// PS2 Booth recoding reads only bits -1..15 of the second (Ft) mantissa: with those zero every
+// partial product is zero and the full product has bit 15 clear, so MUL needs no correction
+// (the broadcast paths already test this; avx512-validation EE closed forms show the same rule).
+alignas(16) static constexpr u32 s_vu_soft_low_16[4] = {0xffff, 0xffff, 0xffff, 0xffff};
 alignas(16) static constexpr u32 s_vu_soft_hidden_bit[4] = {0x800000, 0x800000, 0x800000, 0x800000};
 alignas(16) static constexpr u32 s_vu_soft_float_one[4] = {0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000};
 alignas(16) static constexpr u32 s_vu_soft_borrow_limit[4] = {0x7fff, 0x7fff, 0x7fff, 0x7fff};

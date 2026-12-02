@@ -1572,6 +1572,8 @@ int main()
 		{
 			a[lane] = i < 1000 ? edge[(i + lane) % std::size(edge)] : rng();
 			b[lane] = rng();
+			if ((i & 3) == 1)
+				b[lane] &= ~0xffffu; // operand without low-half bits: no Booth correction
 			c[lane] = rng();
 		}
 		const u32 mask = i & 15;

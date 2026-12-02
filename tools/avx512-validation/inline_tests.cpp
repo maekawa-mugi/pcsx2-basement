@@ -253,10 +253,11 @@ namespace UpperSoftInline
 		const u32 sign = (rng() & 1) << 31;
 		const u32 exponent = (rng() & 3) ? exponents[rng() % std::size(exponents)] : (rng() & 0xff);
 		u32 mantissa;
-		switch (rng() % 4)
+		switch (rng() % 5)
 		{
 			case 0: mantissa = 0; break;
 			case 1: mantissa = 0x7fffff; break;
+			case 2: mantissa = rng() & 0x7f0000; break; // short constants: no Booth low-half bits
 			default: mantissa = rng() & 0x7fffff; break;
 		}
 		return sign | (exponent << 23) | mantissa;

@@ -2610,7 +2610,7 @@ static void mVUGenerateSoftMaddPackedKernels(microVU& mVU)
 		xMOVAPS(xmm0, ptr128[rsp + source_values]);
 		xMOVAPS(xmm1, ptr128[rsp + operand_values]);
 		xMOVAPS(xmm4, xmm1);
-		xPAND(xmm4, ptr128[s_vu_soft_mantissa]);
+		xPAND(xmm4, ptr128[s_vu_soft_low_16]); // no low-half bits: the Booth tree adds nothing
 		xMOVAPS(xmm0, ptr128[rsp + source_values]);
 		xPMUL.LD(xmm0, xmm0, ptr128[rsp + operand_values]);
 		xPAND(xmm0, ptr128[s_vu_soft_mantissa]);
@@ -3027,7 +3027,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 		}
 		else
 		{
-			xPAND(native_work, native_operand, ptr128[s_vu_soft_mantissa]);
+			xPAND(native_work, native_operand, ptr128[s_vu_soft_low_16]); // per lane, as for broadcasts
 			xPCMP.EQD(native_invalid, native_work, ptr128[s_vu_soft_zero]);
 		}
 		xPMUL.LD(native_work, source, native_operand);
@@ -3246,7 +3246,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 				xMOVAPS(native_operand, ptr128[rsp + fast_operand]);
 
 				xMOVAPS(native_power, native_operand);
-				xPAND(native_power, ptr128[s_vu_soft_mantissa]);
+				xPAND(native_power, ptr128[s_vu_soft_low_16]); // no low-half bits: no Booth correction
 				xPCMP.EQD(native_power, ptr128[s_vu_soft_zero]);
 				xMOVAPS(native_product, ptr128[rsp + fast_source]);
 				xPMUL.LD(native_product, native_product, ptr128[rsp + fast_operand]);
@@ -3701,7 +3701,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			}
 			else
 			{
-				xPAND(native_work, native_operand, ptr128[s_vu_soft_mantissa]);
+				xPAND(native_work, native_operand, ptr128[s_vu_soft_low_16]); // per lane, as for broadcasts
 				if (use_avx512_stackless_masks)
 					xVPCMPD(k2, native_work, xmm16, 0);
 				else
@@ -4046,7 +4046,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xMOVAPS(ptr128[rsp + register_input_zero], native_invalid);
 			// The host product differs only when the PS2 Booth tree borrows into retained
 			// bit 15. Prove that no active normal lane can observe that correction.
-			xPAND(native_power, native_operand, ptr128[s_vu_soft_mantissa]);
+			xPAND(native_power, native_operand, ptr128[s_vu_soft_low_16]); // no low-half bits: no Booth correction
 			xPCMP.EQD(native_power, ptr128[s_vu_soft_zero]);
 			if (_X_Y_Z_W == 0xf)
 				xPMUL.LD(native_product, source, native_operand);
