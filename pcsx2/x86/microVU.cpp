@@ -10,6 +10,7 @@
 #include "common/StringUtil.h"
 
 static constexpr size_t mVUsoftDivCapTailReserve = 256;
+static constexpr size_t mVUcacheColdSize = 16 * _1mb;
 
 //------------------------------------------------------------------
 // Micro VU - Main Functions
@@ -30,6 +31,13 @@ void mVUinit(microVU& mVU, uint vuIndex)
 	mVU.prog.x86end  = (vuIndex ? SysMemory::GetVU1RecEnd() : SysMemory::GetVU0RecEnd()) - (mVUcacheSafeZone * _1mb);
 	// Keep the cold DIV cap fallback outside normal program allocation.
 	mVU.prog.x86end -= mVUsoftDivCapTailReserve;
+	// The last 16 MB (before the safe zone above) hold the soft-float slow paths that mVUColdSection
+	// moves out of the block stream; the program code stops a safe zone short of them.
+	mVU.coldEnd = mVU.prog.x86end;
+	mVU.coldStart = mVU.coldEnd - mVUcacheColdSize;
+	mVU.prog.x86end = mVU.coldStart - (mVUcacheSafeZone * _1mb);
+	mVU.coldNext = mVU.coldStart;
+	mVU.coldPtr = nullptr;
 
 	mVU.regAlloc.reset(new microRegAlloc(mVU.index));
 }
@@ -120,6 +128,7 @@ void mVUreset(microVU& mVU, bool resetReserve)
 	// Setup Dynarec Cache Limits for Each Program
 	mVU.prog.x86start = xGetAlignedCallTarget();
 	mVU.prog.x86ptr   = mVU.prog.x86start;
+	mVU.coldNext      = mVU.coldStart;
 
 	for (u32 i = 0; i < (mVU.progSize / 2); i++)
 	{

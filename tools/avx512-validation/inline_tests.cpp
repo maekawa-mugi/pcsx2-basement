@@ -173,6 +173,31 @@ namespace UpperSoftInline
 	};
 
 	static u32 g_data_ptr_toggle = 0;
+	// Cold region for mVUColdSection (top 4 MB of the 16 MB code buffers): two of three blocks move
+	// their slow paths there like micro-mode blocks do, the third keeps them inline.
+	static u8* g_cold_next = nullptr;
+	static u32 g_cold_toggle = 0;
+
+	struct ColdBlockScope
+	{
+		microVU& vu;
+		bool active;
+		explicit ColdBlockScope(microVU& v)
+			: vu(v)
+			, active(g_cold_next && (g_cold_toggle++ % 3) != 0)
+		{
+			if (active)
+				vu.coldPtr = g_cold_next;
+		}
+		~ColdBlockScope()
+		{
+			if (active)
+			{
+				g_cold_next = vu.coldPtr;
+				vu.coldPtr = nullptr;
+			}
+		}
+	};
 
 	using Block = void (*)();
 
@@ -209,6 +234,7 @@ namespace UpperSoftInline
 			xMOV64(RDATAPTR, reinterpret_cast<uptr>(s_vu_soft_hot_base));
 			xSetDataPtr(const_cast<void*>(s_vu_soft_hot_base));
 		}
+		ColdBlockScope cold_scope(vu);
 		// Soft-float VU blocks run entirely in the VU FPCR (truncate/DAZ/FTZ).
 		xSTMXCSR(ptr32[&g_host_mxcsr]);
 		xLDMXCSR(ptr32[&EmuConfig.Cpu.VU0FPCR.bitmask]);
@@ -321,6 +347,7 @@ namespace UpperSoftInline
 		if (code == MAP_FAILED)
 			return 1;
 		xSetPtr(static_cast<u8*>(code));
+		g_cold_next = static_cast<u8*>(code) + 12 * 1024 * 1024;
 		// Static like the real microVU0/1: generated code addresses its flag fields.
 		static microVU vu;
 		HarnessRegAlloc alloc;
@@ -346,6 +373,7 @@ namespace UpperSoftInline
 								static_cast<int>((xyzw * 3 + variant) % 15)};
 							c.ft0 = ft0;
 							u8* const code_mark = xGetPtr();
+							u8* const cold_mark = g_cold_next;
 							Block fast = EmitBlock(vu, alloc, c);
 							Block slow = nullptr;
 							if (kind == Kind::Mul)
@@ -461,6 +489,7 @@ namespace UpperSoftInline
 								}
 							}
 							xSetPtr(code_mark);
+							g_cold_next = cold_mark;
 						}
 		if (failures)
 		{
@@ -511,6 +540,7 @@ namespace UpperSoftInline
 			xMOV64(RDATAPTR, reinterpret_cast<uptr>(s_vu_soft_hot_base));
 			xSetDataPtr(const_cast<void*>(s_vu_soft_hot_base));
 		}
+		ColdBlockScope cold_scope(vu);
 		xSTMXCSR(ptr32[&g_host_mxcsr]);
 		xLDMXCSR(ptr32[&EmuConfig.Cpu.VU0FPCR.bitmask]);
 		for (int i = 0; i < 4; i++)
@@ -547,6 +577,7 @@ namespace UpperSoftInline
 		if (code == MAP_FAILED)
 			return 1;
 		xSetPtr(static_cast<u8*>(code));
+		g_cold_next = static_cast<u8*>(code) + 12 * 1024 * 1024;
 		static microVU vu;
 		HarnessRegAlloc alloc;
 		vu.regAlloc = &alloc;
@@ -567,6 +598,7 @@ namespace UpperSoftInline
 							const bool acc = (xyzw & 1) != 0 && v == 3;
 							const int base = static_cast<int>((xyzw * 3 + variant) % 11);
 							u8* const code_mark = xGetPtr();
+							u8* const cold_mark = g_cold_next;
 							Block ref = EmitMaddBlock(vu, alloc, xyzw, v, msub, acc, flags & 1, flags & 2, avx, base, false, false, true, ft0);
 							Block hs = ft0 ? nullptr : EmitMaddBlock(vu, alloc, xyzw, v, msub, acc, flags & 1, flags & 2, avx, base, true, false);
 							Block ho = ft0 ? nullptr : EmitMaddBlock(vu, alloc, xyzw, v, msub, acc, flags & 1, flags & 2, avx, base, false, true);
@@ -662,6 +694,7 @@ namespace UpperSoftInline
 								}
 							}
 							xSetPtr(code_mark);
+							g_cold_next = cold_mark;
 						}
 		// Pre-existing fast/exact differences are reported, not failed on; compare the buckets run
 		// to run (baseline in plan/handoff.md). Any new bucket or count change after a change is a

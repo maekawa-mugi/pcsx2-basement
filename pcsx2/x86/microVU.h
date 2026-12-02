@@ -164,6 +164,12 @@ struct microVU
 	std::unique_ptr<microVUSoftLowerCacheEntry[]> softDivCache;
 	std::unique_ptr<microVUSoftUnaryCacheEntry[]> softSqrtCache;
 	std::unique_ptr<microVUSoftLowerCacheSet[]> softRsqrtCache;
+	// Cold region of the program cache (soft-float slow paths, see mVUColdSection): coldPtr is the next
+	// free byte while mVUcompile emits micro-mode code, nullptr otherwise (slow paths then stay inline).
+	u8* coldPtr = nullptr;
+	u8* coldNext = nullptr;
+	u8* coldStart = nullptr;
+	u8* coldEnd = nullptr;
 	u8* resumePtrXG;  // Ptr to recompiled code position to resume xgkick
 	u32 code;         // Contains the current Instruction
 	u32 divFlag;      // 1 instance of I/D flags

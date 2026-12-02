@@ -13,6 +13,48 @@ static void mVUemitUpperSoftStackFree(int size)
 	xADD(rsp, size);
 }
 
+// Code emitted inside this scope runs only when jumped into (32-bit jumps only) and continues right
+// after the scope. While mVUcompile emits micro-mode code (mVU.coldPtr set) it goes to the program
+// cache's cold region, so the hot path falls through without a taken jump and the slow paths no longer
+// dilute the instruction stream: the VU1 thread is bound by legacy decode, i.e. by the bytes it fetches.
+// Otherwise (macro mode, nested scopes) the code stays inline behind a jump. Needs proper testing.
+class mVUColdSection
+{
+public:
+	explicit mVUColdSection(microVU& mVU)
+		: m_mVU(mVU)
+		, m_hot(xGetPtr())
+	{
+		if (mVU.coldPtr)
+		{
+			xSetPtr(mVU.coldPtr);
+			mVU.coldPtr = nullptr; // nested sections stay inline in the cold region
+		}
+		else
+		{
+			m_skip.emplace();
+		}
+	}
+	mVUColdSection(const mVUColdSection&) = delete;
+	mVUColdSection& operator=(const mVUColdSection&) = delete;
+	~mVUColdSection()
+	{
+		if (m_skip.has_value())
+		{
+			m_skip->SetTarget();
+			return;
+		}
+		xJMP(m_hot);
+		m_mVU.coldPtr = xGetPtr();
+		xSetPtr(m_hot);
+	}
+
+private:
+	microVU& m_mVU;
+	u8* m_hot;
+	std::optional<xForwardJump32> m_skip;
+};
+
 static constexpr int VU_SOFT_ADD_REPAIR_SOURCE = (sizeof(VuSoftFmacJitResult) + 15) & ~15;
 static constexpr int VU_SOFT_ADD_REPAIR_OPERAND = VU_SOFT_ADD_REPAIR_SOURCE + 16;
 static constexpr int VU_SOFT_ADD_REPAIR_BAD_MASK = VU_SOFT_ADD_REPAIR_OPERAND + 16;
@@ -3002,6 +3044,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 		native_path_available && !needs_mac_flags && !needs_status_flags;
 	std::optional<xForwardJump32> fast_normal_finished;
 	std::optional<xForwardJump32> stackless_mul_finished;
+	std::optional<mVUColdSection> cold_tail; // opened after the first fast path's success
 	xmm native_product, native_operand, native_work, native_invalid, native_power;
 	if (use_packed_native)
 	{
@@ -3064,7 +3107,13 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 		xMOVMSKPS(eax, native_work);
 		xAND(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
 		xCMP(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
-		xForwardJE32 stackless_mul_needs_no_correction;
+		xForwardJNE32 stackless_mul_needs_correction;
+		if (stackless_mul_low_half_needs_no_correction.has_value())
+			stackless_mul_low_half_needs_no_correction->SetTarget();
+		if (!native_ps2_zero)
+			xMUL.PS(native_product, native_operand);
+		std::optional<mVUColdSection> stackless_mul_correction(std::in_place, mVU);
+		stackless_mul_needs_correction.SetTarget();
 		xMOV(ecx, s_vu_soft_lane_mask[_X_Y_Z_W]);
 		xXOR(ecx, eax); // Active Booth-correction lanes.
 		xPAND(native_work, source, ptr128[s_vu_soft_mantissa]);
@@ -3112,13 +3161,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 		xPSUB.D(native_product, native_invalid);
 		if (retain_broadcast_product_abs)
 			xPAND(native_power, native_product, ptr128[s_vu_soft_abs]);
-		xForwardJump32 stackless_mul_product_ready;
-		stackless_mul_needs_no_correction.SetTarget();
-		if (stackless_mul_low_half_needs_no_correction.has_value())
-			stackless_mul_low_half_needs_no_correction->SetTarget();
-		if (!native_ps2_zero)
-			xMUL.PS(native_product, native_operand);
-		stackless_mul_product_ready.SetTarget();
+		stackless_mul_correction.reset(); // back to the hot path right after its uncorrected MUL
 		if (!native_ps2_zero)
 		{
 			xMOVAPS(native_work, source);
@@ -3154,7 +3197,9 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 		if (op.WritesAcc())
 			xAND(ptr32[&mVU.regs().accflag], ~static_cast<u32>(_X_Y_Z_W));
 		mVUemitSoftProfileCount(AVX512Profile::VuMulStacklessDone);
-		stackless_mul_finished.emplace();
+		// Everything after the stackless success (the stack fast path, the outlined kernel call)
+		// is the slow path from here on.
+		cold_tail.emplace(mVU);
 
 		stackless_mul_booth_failed.SetTarget();
 		stackless_mul_saturated_before_correction.SetTarget();
@@ -3232,7 +3277,11 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 			xPANDN(native_power, native_product);
 			xMOVMSKPS(eax, native_power);
 			xAND(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
-			xForwardJZ32 no_extended_inputs;
+			xForwardJNZ32 extended_inputs;
+			xPXOR(native_work, native_work);
+			xMOVAPS(ptr128[rsp + fast_rebias], native_work);
+			std::optional<mVUColdSection> extended_inputs_cold(std::in_place, mVU);
+			extended_inputs.SetTarget();
 			xPAND(native_invalid, ptr128[s_vu_soft_hidden_bit]);
 			xPAND(native_work, ptr128[s_vu_soft_hidden_bit]);
 			xMOVAPS(native_product, ptr128[rsp + fast_source]);
@@ -3245,11 +3294,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 			xMOVAPS(native_work, ptr128[rsp + fast_product_zero]);
 			xPANDN(native_work, native_invalid);
 			xMOVAPS(ptr128[rsp + fast_rebias], native_work);
-			xForwardJump32 extended_inputs_scaled;
-			no_extended_inputs.SetTarget();
-			xPXOR(native_work, native_work);
-			xMOVAPS(ptr128[rsp + fast_rebias], native_work);
-			extended_inputs_scaled.SetTarget();
+			extended_inputs_cold.reset();
 			if (source_is_vf0_one)
 			{
 				xMOVAPS(native_product, ptr128[rsp + fast_source]);
@@ -3278,7 +3323,11 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 				xMOVMSKPS(eax, native_product);
 				xAND(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
 				xXOR(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
-				xForwardJZ32 fast_product_needs_no_booth_correction;
+				xForwardJNZ32 fast_product_needs_booth_correction;
+				xMOVAPS(native_product, ptr128[rsp + fast_source]);
+				xMUL.PS(native_product, ptr128[rsp + fast_operand]);
+				std::optional<mVUColdSection> fast_booth_cold(std::in_place, mVU);
+				fast_product_needs_booth_correction.SetTarget();
 				xMOV(ptr32[rsp + fast_booth_lane_mask], eax);
 				xMOVAPS(native_work, ptr128[rsp + fast_source]);
 				xPAND(native_work, ptr128[s_vu_soft_mantissa]);
@@ -3359,13 +3408,8 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 				xMOVAPS(native_work, ptr128[mVUemitTableAddress(s_vu_soft_x86_lane_masks.data(), rax, 1)]);
 				xPAND(native_work, ptr128[rsp + fast_booth_correction]);
 				xPSUB.D(native_product, native_work);
-				xForwardJump32 fast_product_ready_after_booth;
-
-				fast_product_needs_no_booth_correction.SetTarget();
-				xMOVAPS(native_product, ptr128[rsp + fast_source]);
-				xMUL.PS(native_product, ptr128[rsp + fast_operand]);
-				fast_product_ready_after_booth.SetTarget();
 				fast_table_product_ready.SetTarget();
+				fast_booth_cold.reset(); // back right after the uncorrected MUL above
 			}
 			xMOVAPS(native_power, ptr128[rsp + fast_source]);
 			xPXOR(native_power, ptr128[rsp + fast_operand]);
@@ -3441,7 +3485,11 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 		}
 		mVUemitUpperSoftStackFree(fast_stack_size);
 		mVUemitSoftProfileCount(AVX512Profile::VuMulFastDone);
-		fast_normal_finished.emplace();
+		// The failure joins and the outlined kernel call below are the slow path.
+		if (cold_tail.has_value())
+			fast_normal_finished.emplace();
+		else
+			cold_tail.emplace(mVU);
 
 		std::optional<xForwardJump32> input_histogram_join;
 		if (fast_input_failed.has_value() && AVX512Profile::Enabled())
@@ -3501,6 +3549,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 		mVUemitUpperSoftStackFree(outlined_stack_size);
 		if (fast_normal_finished.has_value())
 			fast_normal_finished->SetTarget();
+		cold_tail.reset(); // back on the hot path right after the first fast path's success
 		if (stackless_mul_finished.has_value())
 			stackless_mul_finished->SetTarget();
 		mVU.regAlloc->clearNeeded(destination);
@@ -3564,6 +3613,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 	std::optional<xForwardJump32> register_common_finished;
 	std::optional<xForwardJump32> stackless_common_finished;
 	std::optional<xForwardJump32> zero_product_common_finished;
+	std::optional<mVUColdSection> cold_tail; // opened after the first fast path's success
 	xmm native_product, native_operand, native_work, native_invalid, native_power;
 	if (use_packed_native)
 	{
@@ -3896,7 +3946,9 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		// The entry guard proved the active ACC overflow bits clear, and the
 		// accepted result cannot set them. Inactive masked bits remain untouched.
 		mVUemitSoftProfileCount(AVX512Profile::VuMaddStacklessDone);
-		stackless_common_finished.emplace();
+		// Everything after the stackless success (the compact/register paths, the kernels) is the
+		// slow path from here on.
+		cold_tail.emplace(mVU);
 
 		stackless_acc_overflow_failed.SetTarget();
 		if (stackless_input_failed.has_value())
@@ -4006,7 +4058,10 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		if (switch_native_mxcsr)
 			xLDMXCSR(ptr32[mVU.index == 0 ? &EmuConfig.Cpu.VU0FPCR.bitmask : &EmuConfig.Cpu.VU1FPCR.bitmask]);
 		mVUemitSoftProfileCount(AVX512Profile::VuMaddCompactDone);
-		compact_common_finished.emplace();
+		if (cold_tail.has_value())
+			compact_common_finished.emplace();
+		else
+			cold_tail.emplace(mVU);
 
 		compact_acc_overflow_failed.SetTarget();
 		compact_domain_failed.SetTarget();
@@ -4077,7 +4132,16 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xPOR(native_product, native_invalid);
 			xMOVMSKPS(eax, native_product);
 			xXOR(eax, 0xf);
-			xForwardJZ32 register_product_needs_no_booth_correction;
+			xForwardJNZ32 register_product_needs_booth_correction;
+			if (_X_Y_Z_W == 0xf)
+				xMUL.PS(native_product, source, native_operand);
+			else
+			{
+				xMOVAPS(native_product, ptr128[rsp + register_source]);
+				xMUL.PS(native_product, ptr128[rsp + register_operand]);
+			}
+			std::optional<mVUColdSection> register_booth_cold(std::in_place, mVU);
+			register_product_needs_booth_correction.SetTarget();
 			xMOV(ptr32[rsp + register_booth_lane_mask], eax);
 			if (_X_Y_Z_W == 0xf)
 			{
@@ -4136,17 +4200,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xMOVAPS(native_work, ptr128[mVUemitTableAddress(s_vu_soft_x86_lane_masks.data(), rax, 1)]);
 			xPAND(native_work, ptr128[rsp + register_booth_correction]);
 			xPSUB.D(native_product, native_work);
-			xForwardJump32 register_product_ready_after_booth;
-
-			register_product_needs_no_booth_correction.SetTarget();
-			if (_X_Y_Z_W == 0xf)
-				xMUL.PS(native_product, source, native_operand);
-			else
-			{
-				xMOVAPS(native_product, ptr128[rsp + register_source]);
-				xMUL.PS(native_product, ptr128[rsp + register_operand]);
-			}
-			register_product_ready_after_booth.SetTarget();
+			register_booth_cold.reset(); // back right after the uncorrected MUL above
 		}
 		else
 		{
@@ -4244,7 +4298,9 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		xMOVAPS(native_power, ptr128[rsp + register_both_zero]);
 		xMOVMSKPS(eax, native_power);
 		xTEST(eax, eax);
-		xForwardJZ32 register_no_both_zero_adjustment;
+		xForwardJNZ32 register_both_zero_adjustment;
+		std::optional<mVUColdSection> register_both_zero_cold(std::in_place, mVU);
+		register_both_zero_adjustment.SetTarget();
 		xMOVAPS(native_invalid, source);
 		xMOVAPS(native_work, operand);
 		if (variant != 0)
@@ -4255,7 +4311,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		xPAND(native_invalid, native_operand);
 		xPAND(native_invalid, ptr128[s_vu_soft_sign]);
 		xPBLEND.VB(native_product, native_product, native_invalid, native_power);
-		register_no_both_zero_adjustment.SetTarget();
+		register_both_zero_cold.reset();
 		xMOVAPS(native_power, ptr128[rsp + register_both_zero]);
 		xMOVAPS(native_invalid, ptr128[rsp + register_cancellation]);
 		xPANDN(native_power, native_invalid);
@@ -4291,7 +4347,10 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xLDMXCSR(ptr32[mVU.index == 0 ? &EmuConfig.Cpu.VU0FPCR.bitmask : &EmuConfig.Cpu.VU1FPCR.bitmask]);
 		mVUemitUpperSoftStackFree(register_stack_size);
 		mVUemitSoftProfileCount(AVX512Profile::VuMaddRegisterDone);
-		register_common_finished.emplace();
+		if (cold_tail.has_value())
+			register_common_finished.emplace();
+		else
+			cold_tail.emplace(mVU);
 
 		std::optional<xForwardJump32> product_histogram_join;
 		if (AVX512Profile::Enabled())
@@ -4350,6 +4409,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			register_common_finished->SetTarget();
 		if (compact_common_finished.has_value())
 			compact_common_finished->SetTarget();
+		cold_tail.reset(); // back on the hot path right after the first fast path's success
 		if (stackless_common_finished.has_value())
 			stackless_common_finished->SetTarget();
 		if (zero_product_common_finished.has_value())
@@ -4577,6 +4637,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		register_common_finished->SetTarget();
 	if (compact_common_finished.has_value())
 		compact_common_finished->SetTarget();
+	cold_tail.reset();
 	mVU.regAlloc->clearNeeded(destination);
 	if (destination.Id != accumulator.Id)
 		mVU.regAlloc->clearNeeded(accumulator);

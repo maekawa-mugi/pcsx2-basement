@@ -712,10 +712,42 @@ private:
 	u8* m_saved;
 };
 
+// While micro-mode code is compiled, mVUColdSection moves soft-float slow paths to the program cache's
+// cold region (mVU.coldPtr). Nested compiles share the outer scope's pointer. PCSX2_VU_NO_COLD=1 keeps
+// them inline.
+class mVUColdRegionScope
+{
+public:
+	explicit mVUColdRegionScope(microVU& mVU)
+		: m_mVU(mVU)
+		, m_owner(mVU.coldPtr == nullptr)
+	{
+		static const bool disabled = [] {
+			const char* env = std::getenv("PCSX2_VU_NO_COLD");
+			return env && env[0] == '1';
+		}();
+		if (m_owner && !disabled && mVU.coldNext)
+			mVU.coldPtr = mVU.coldNext;
+	}
+	~mVUColdRegionScope()
+	{
+		if (m_owner && m_mVU.coldPtr)
+		{
+			m_mVU.coldNext = m_mVU.coldPtr;
+			m_mVU.coldPtr = nullptr;
+		}
+	}
+
+private:
+	microVU& m_mVU;
+	bool m_owner;
+};
+
 void* mVUcompile(microVU& mVU, u32 startPC, uptr pState)
 {
 	const x86Emitter::PoisonCallClobbersScope poison_call_clobbers_scope;
 	const mVUDataPtrScope data_ptr_scope;
+	const mVUColdRegionScope cold_region_scope(mVU);
 	microFlagCycles mFC;
 	u8* thisPtr = x86Ptr;
 	const u32 endCount = (((microRegInfo*)pState)->blockType) ? 1 : (mVU.microMemSize / 8);
