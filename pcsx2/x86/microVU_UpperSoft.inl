@@ -4187,6 +4187,11 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		std::optional<xForwardJump32> stackless_acc_input_failed;
 		std::optional<xForwardJump32> stackless_difference_failed;
 		std::optional<xForwardJump32> stackless_result_failed;
+		// SF-09: with k-masks, the product underflow guard and the ACC input guard are adjacent and
+		// share one fallback target, so combine them into one predicate and one branch. Only safe
+		// operations (a sign flip, a copy, an AND) sit between them. Needs proper testing.
+		const bool defer_product_guard = use_avx512_stackless_masks && !flush_to_zero &&
+			!use_identity_stackless_madd && !accumulator_nonextended;
 		if (!use_identity_stackless_madd)
 		{
 			// Reject only products for which the PS2 Booth correction can reach a
@@ -4274,7 +4279,10 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 				if (use_avx512_stackless_masks)
 				{
 					xVPCMPD(k2, native_work, ptr128[s_vu_soft_hidden_bit], 1);
-					xKTESTW(k1, k2); // CF = (~k1 & k2) == 0
+					if (defer_product_guard)
+						xKANDNW(k3, k1, k2); // product underflow lanes; branched on together with the ACC input guard
+					else
+						xKTESTW(k1, k2); // CF = (~k1 & k2) == 0
 				}
 				else
 				{
@@ -4283,7 +4291,8 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 					xPANDN(native_invalid, native_power, native_invalid);
 					xPTEST(native_invalid, native_invalid);
 				}
-				stackless_product_failed.emplace(use_avx512_stackless_masks ? Jcc_NotCarry : Jcc_NotZero);
+				if (!defer_product_guard)
+					stackless_product_failed.emplace(use_avx512_stackless_masks ? Jcc_NotCarry : Jcc_NotZero);
 			}
 		}
 		if (op.IsKind(VuUpperFmacSoftKind::Msub))
@@ -4299,7 +4308,10 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			if (use_avx512_stackless_masks)
 			{
 				xVPCMPD(k2, native_work, xmm17, 0);
-				xKTESTW(k2, k2);
+				if (defer_product_guard)
+					xKORTESTW(k3, k2); // ZF = no product-underflow lane and no extended ACC lane
+				else
+					xKTESTW(k2, k2);
 			}
 			else
 			{
