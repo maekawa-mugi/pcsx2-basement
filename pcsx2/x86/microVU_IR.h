@@ -1563,10 +1563,11 @@ public:
 		}
 
 		// TODO: Check liveness/usedness before allocating.
-		// TODO: Check whether zero-extend is needed everywhere heae. Loadstores are.
 		const xRegister32& srcreg = allocGPR(vi);
 		if (signext)
 			xMOVSX(xRegister32(reg), xRegister16(srcreg));
+		else if (gprMap[srcreg.GetId()].isZeroExtended)
+			xMOV(xRegister32(reg), srcreg);
 		else
 			xMOVZX(xRegister32(reg), xRegister16(srcreg));
 		clearNeeded(srcreg);
