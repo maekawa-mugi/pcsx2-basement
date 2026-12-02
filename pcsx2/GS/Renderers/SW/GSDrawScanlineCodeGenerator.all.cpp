@@ -2636,17 +2636,17 @@ void GSDrawScanlineCodeGenerator::TestDestAlpha()
 	{
 		// The sign bit of each dword is the reject bit; datm inverts it.
 		const Xbyak::Opmask kt(5);
+		Xbyak::Ymm bits(_fd.getIdx());
 		if (m_sel.fpsm == 2)
 		{
 			THREEARG(pslld, xym1, _fd, 16);
-			actual.vpmovd2m(kt, xym1);
+			bits = Xbyak::Ymm(xym1.getIdx());
 		}
-		else
-		{
-			actual.vpmovd2m(kt, _fd);
-		}
+		// VPTESTNMD against the sign constant folds the DATM inversion into the predicate (GS-05, needs proper testing).
 		if (m_sel.datm)
-			actual.knotb(kt, kt);
+			actual.vptestnmd(kt, bits, ptr[_m_const + offsetof(GSScanlineConstantData256B, m_dword_sign)]);
+		else
+			actual.vpmovd2m(kt, bits);
 		actual.korb(Xbyak::Opmask(2), Xbyak::Opmask(2), kt);
 		alltrueK();
 		return;
