@@ -4090,6 +4090,17 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		xForwardJNZ32 register_acc_overflow_failed;
 		std::optional<xForwardJump32> register_input_failed;
 		std::optional<xForwardJump32> register_corrected_product_failed;
+		// AVX-512: the lane masks live in k registers instead of stack vectors, which removes the mask
+		// spills/reloads, MOVMSKPS+TEST pairs and the two-uop VPBLENDVBs (all legacy-decode bytes on
+		// the VU1 thread). k1 = product is a PS2 zero, k3 = ACC is a PS2 zero, k4 = both zero (later
+		// also exact cancellation), k5 = cancellation, k2/k6 scratch. SoftFloat code owns k1-k6 within
+		// one instruction; the only call (Booth kernel, cold path) restores k1 afterwards.
+		// PCSX2_VU_SOFT_NO_KMASK=1 keeps the vector form. Needs proper testing.
+		static const bool s_no_kmask = [] {
+			const char* env = std::getenv("PCSX2_VU_SOFT_NO_KMASK");
+			return env && env[0] == '1';
+		}();
+		const bool use_k = x86Emitter::avx512.HasCore() && !AVX512Profile::Enabled() && !s_no_kmask;
 		xMOVAPS(native_product, source);
 		mVUemitUpperInlinePrepareOperand(native_operand, operand, variant);
 		if (_X_Y_Z_W != 0xf)
@@ -4100,7 +4111,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 				(~s_vu_soft_lane_mask[_X_Y_Z_W]) & 0xf);
 		}
 		const bool operand_is_vf0_one = variant == 6 && _Ft_ == 0;
-		if (_X_Y_Z_W != 0xf)
+		if (_X_Y_Z_W != 0xf && !use_k)
 		{
 			xMOVAPS(ptr128[rsp + register_source], native_product);
 			xMOVAPS(ptr128[rsp + register_operand], native_operand);
@@ -4112,42 +4123,70 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xPAND(native_power, native_product, ptr128[s_vu_soft_abs]);
 			xPAND(native_work, native_operand, ptr128[s_vu_soft_abs]);
 			xPMIN.UD(native_power, native_work);
-			xMOVAPS(native_invalid, ptr128[s_vu_soft_hidden_bit]);
-			xPCMP.GTD(native_invalid, native_power);
-			xMOVAPS(ptr128[rsp + register_input_zero], native_invalid);
-			// The host product differs only when the PS2 Booth tree borrows into retained
-			// bit 15. Prove that no active normal lane can observe that correction.
-			xPAND(native_power, native_operand, ptr128[s_vu_soft_low_16]); // no low-half bits: no Booth correction
-			xPCMP.EQD(native_power, ptr128[s_vu_soft_zero]);
-			if (_X_Y_Z_W == 0xf)
-				xPMUL.LD(native_product, source, native_operand);
-			else
+			std::optional<xForwardJump32> booth_needed;
+			if (use_k)
 			{
-				xMOVAPS(native_product, ptr128[rsp + register_source]);
-				xPMUL.LD(native_product, native_product, ptr128[rsp + register_operand]);
+				xVPCMPD(k1, native_power, ptr128[s_vu_soft_hidden_bit], 1); // product zero: min < hidden
+				// The host product differs only when the PS2 Booth tree borrows into retained
+				// bit 15: Ft has low-half bits, the low mantissa bits of the product are at most
+				// the borrow limit, and the product is not a PS2 zero.
+				xVPTESTMD(k2, native_operand, ptr128[s_vu_soft_low_16]);
+				xPMUL.LD(native_work, native_product, native_operand);
+				xPAND(native_work, ptr128[s_vu_soft_mantissa]);
+				xVPCMPD(k6, native_work, ptr128[s_vu_soft_borrow_limit], 2, k2); // LE
+				xKANDNW(k6, k1, k6);
+				xKORTESTW(k6, k6);
+				booth_needed.emplace(Jcc_NotZero);
+				xMUL.PS(native_product, native_operand);
 			}
-			xPAND(native_product, ptr128[s_vu_soft_mantissa]);
-			xPCMP.GTD(native_product, ptr128[s_vu_soft_borrow_limit]);
-			xPOR(native_product, native_power);
-			xPOR(native_product, native_invalid);
-			xMOVMSKPS(eax, native_product);
-			xXOR(eax, 0xf);
-			xForwardJNZ32 register_product_needs_booth_correction;
-			if (_X_Y_Z_W == 0xf)
-				xMUL.PS(native_product, source, native_operand);
 			else
 			{
-				xMOVAPS(native_product, ptr128[rsp + register_source]);
-				xMUL.PS(native_product, ptr128[rsp + register_operand]);
+				xMOVAPS(native_invalid, ptr128[s_vu_soft_hidden_bit]);
+				xPCMP.GTD(native_invalid, native_power);
+				xMOVAPS(ptr128[rsp + register_input_zero], native_invalid);
+				// The host product differs only when the PS2 Booth tree borrows into retained
+				// bit 15. Prove that no active normal lane can observe that correction.
+				xPAND(native_power, native_operand, ptr128[s_vu_soft_low_16]); // no low-half bits: no Booth correction
+				xPCMP.EQD(native_power, ptr128[s_vu_soft_zero]);
+				if (_X_Y_Z_W == 0xf)
+					xPMUL.LD(native_product, source, native_operand);
+				else
+				{
+					xMOVAPS(native_product, ptr128[rsp + register_source]);
+					xPMUL.LD(native_product, native_product, ptr128[rsp + register_operand]);
+				}
+				xPAND(native_product, ptr128[s_vu_soft_mantissa]);
+				xPCMP.GTD(native_product, ptr128[s_vu_soft_borrow_limit]);
+				xPOR(native_product, native_power);
+				xPOR(native_product, native_invalid);
+				xMOVMSKPS(eax, native_product);
+				xXOR(eax, 0xf);
+				booth_needed.emplace(Jcc_NotZero);
+				if (_X_Y_Z_W == 0xf)
+					xMUL.PS(native_product, source, native_operand);
+				else
+				{
+					xMOVAPS(native_product, ptr128[rsp + register_source]);
+					xMUL.PS(native_product, ptr128[rsp + register_operand]);
+				}
 			}
 			std::optional<mVUColdSection> register_booth_cold(std::in_place, mVU);
-			register_product_needs_booth_correction.SetTarget();
-			xMOV(ptr32[rsp + register_booth_lane_mask], eax);
-			if (_X_Y_Z_W == 0xf)
+			booth_needed->SetTarget();
+			if (use_k)
+			{
+				// native_product/native_operand still hold the (lane-blended) inputs here.
+				xKMOVW(eax, k6);
+				xMOVAPS(ptr128[rsp + register_source], native_product);
+				xMOVAPS(ptr128[rsp + register_operand], native_operand);
+				xVPTERNLOGD(native_work, native_work, native_work, 0xff, k1, true);
+				xMOVAPS(ptr128[rsp + register_input_zero], native_work);
+			}
+			else if (_X_Y_Z_W == 0xf)
 			{
 				xMOVAPS(ptr128[rsp + register_source], source);
 				xMOVAPS(ptr128[rsp + register_operand], native_operand);
 			}
+			xMOV(ptr32[rsp + register_booth_lane_mask], eax);
 			std::optional<xForwardJump32> register_regular_booth;
 			std::optional<xForwardJump32> register_booth_correction_ready;
 			if (_X_Y_Z_W == 0xf && !needs_result_flags)
@@ -4200,6 +4239,12 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xMOVAPS(native_work, ptr128[mVUemitTableAddress(s_vu_soft_x86_lane_masks.data(), rax, 1)]);
 			xPAND(native_work, ptr128[rsp + register_booth_correction]);
 			xPSUB.D(native_product, native_work);
+			if (use_k)
+			{
+				// The kernel call may clobber k registers.
+				xMOVAPS(native_work, ptr128[rsp + register_input_zero]);
+				xVPMOVD2M(k1, native_work);
+			}
 			register_booth_cold.reset(); // back right after the uncorrected MUL above
 		}
 		else
@@ -4211,18 +4256,34 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			if (_X_Y_Z_W == 0xf)
 				xMOVAPS(native_product, source);
 			xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
-			xMOVAPS(native_invalid, ptr128[s_vu_soft_hidden_bit]);
-			xPCMP.GTD(native_invalid, native_work);
-			xMOVAPS(ptr128[rsp + register_input_zero], native_invalid);
+			if (use_k)
+			{
+				xVPCMPD(k1, native_work, ptr128[s_vu_soft_hidden_bit], 1);
+			}
+			else
+			{
+				xMOVAPS(native_invalid, ptr128[s_vu_soft_hidden_bit]);
+				xPCMP.GTD(native_invalid, native_work);
+				xMOVAPS(ptr128[rsp + register_input_zero], native_invalid);
+			}
 		}
 		xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
 		xPSUB.D(native_work, ptr128[s_vu_soft_hidden_bit]);
 		xPXOR(native_work, ptr128[s_vu_soft_sign]);
-		xPCMP.GTD(native_work, ptr128[s_vu_soft_safe_range_biased_max]);
-		xMOVAPS(native_invalid, ptr128[rsp + register_input_zero]);
-		xPANDN(native_power, native_invalid, native_work);
-		xMOVMSKPS(eax, native_power);
-		xTEST(eax, eax);
+		if (use_k)
+		{
+			xVPCMPD(k2, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
+			xKANDNW(k2, k1, k2);
+			xKORTESTW(k2, k2);
+		}
+		else
+		{
+			xPCMP.GTD(native_work, ptr128[s_vu_soft_safe_range_biased_max]);
+			xMOVAPS(native_invalid, ptr128[rsp + register_input_zero]);
+			xPANDN(native_power, native_invalid, native_work);
+			xMOVMSKPS(eax, native_power);
+			xTEST(eax, eax);
+		}
 		xForwardJNZ32 register_product_failed;
 		if (needs_status_flags)
 		{
@@ -4234,8 +4295,15 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xTEST(eax, eax);
 			xSETNZ(r9b);
 			xSHL(r9d, 1);
-			xMOVMSKPS(eax, native_invalid);
-			xTEST(eax, eax);
+			if (use_k)
+			{
+				xKORTESTW(k1, k1);
+			}
+			else
+			{
+				xMOVMSKPS(eax, native_invalid);
+				xTEST(eax, eax);
+			}
 			xSETNZ(al);
 			xMOVZX(eax, al);
 			xOR(r9d, eax);
@@ -4252,11 +4320,19 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		xMOVMSKPS(eax, native_invalid);
 		xTEST(eax, eax);
 		xForwardJNZ32 register_acc_input_failed;
-		xMOVAPS(native_power, ptr128[s_vu_soft_hidden_bit]);
-		xPCMP.GTD(native_power, native_work);
-		xMOVAPS(ptr128[rsp + register_acc_zero], native_power);
-		xPAND(native_power, ptr128[rsp + register_product_zero]);
-		xMOVAPS(ptr128[rsp + register_both_zero], native_power);
+		if (use_k)
+		{
+			xVPCMPD(k3, native_work, ptr128[s_vu_soft_hidden_bit], 1); // ACC zero
+			xKANDW(k4, k3, k1);
+		}
+		else
+		{
+			xMOVAPS(native_power, ptr128[s_vu_soft_hidden_bit]);
+			xPCMP.GTD(native_power, native_work);
+			xMOVAPS(ptr128[rsp + register_acc_zero], native_power);
+			xPAND(native_power, ptr128[rsp + register_product_zero]);
+			xMOVAPS(ptr128[rsp + register_both_zero], native_power);
+		}
 
 		// Pretruncate the smaller normal operand exactly as PS2Float::Add/Sub does.
 		xPSRL.D(native_work, native_operand, 23);
@@ -4277,27 +4353,57 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		// Addition is commutative after MSUB has negated the product. Select
 		// the smaller term once, apply the PS2 alignment mask once, and add it
 		// to the unmodified larger term.
-		xPCMP.GTD(native_power, native_work, ptr128[s_vu_soft_zero]);
-		xPBLEND.VB(native_work, native_operand, native_product, native_power);
-		xPBLEND.VB(native_product, native_product, native_operand, native_power);
+		if (use_k)
+		{
+			xVPCMPD(k2, native_work, ptr128[s_vu_soft_zero], 6);
+			xVPBLENDMD(native_work, native_operand, native_product, k2);
+			xVPBLENDMD(native_product, native_product, native_operand, k2);
+		}
+		else
+		{
+			xPCMP.GTD(native_power, native_work, ptr128[s_vu_soft_zero]);
+			xPBLEND.VB(native_work, native_operand, native_product, native_power);
+			xPBLEND.VB(native_product, native_product, native_operand, native_power);
+		}
 		xVPSRLVD(native_work, native_work, native_invalid);
 		xVPSLLVD(native_invalid, native_work, native_invalid);
 		xPXOR(native_power, native_invalid, ptr128[s_vu_soft_sign]);
-		xPCMP.EQD(native_power, native_power, native_product);
-		xMOVAPS(ptr128[rsp + register_cancellation], native_power);
+		if (use_k)
+		{
+			xVPCMPD(k5, native_power, native_product, 0); // exact cancellation
+		}
+		else
+		{
+			xPCMP.EQD(native_power, native_power, native_product);
+			xMOVAPS(ptr128[rsp + register_cancellation], native_power);
+		}
 		xADD.PS(native_product, native_invalid);
 
 		// A zero ACC naturally leaves the corrected product unchanged after alignment;
 		// a zero product selects the unchanged ACC explicitly.
-		xMOVAPS(native_power, ptr128[rsp + register_product_zero]);
-		xPBLEND.VB(native_product, native_product, native_operand, native_power);
+		if (use_k)
+		{
+			xVPBLENDMD(native_product, native_product, native_operand, k1);
+		}
+		else
+		{
+			xMOVAPS(native_power, ptr128[rsp + register_product_zero]);
+			xPBLEND.VB(native_product, native_product, native_operand, native_power);
+		}
 
 		// When both terms are PS2 zeros, Add/Sub chooses a signed zero from both
 		// effective signs. Handle those lanes explicitly instead of rejecting the
 		// complete vector. The ACC-zero mask remains available to status timing.
-		xMOVAPS(native_power, ptr128[rsp + register_both_zero]);
-		xMOVMSKPS(eax, native_power);
-		xTEST(eax, eax);
+		if (use_k)
+		{
+			xKORTESTW(k4, k4);
+		}
+		else
+		{
+			xMOVAPS(native_power, ptr128[rsp + register_both_zero]);
+			xMOVMSKPS(eax, native_power);
+			xTEST(eax, eax);
+		}
 		xForwardJNZ32 register_both_zero_adjustment;
 		std::optional<mVUColdSection> register_both_zero_cold(std::in_place, mVU);
 		register_both_zero_adjustment.SetTarget();
@@ -4310,37 +4416,62 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xPXOR(native_invalid, ptr128[s_vu_soft_sign]);
 		xPAND(native_invalid, native_operand);
 		xPAND(native_invalid, ptr128[s_vu_soft_sign]);
-		xPBLEND.VB(native_product, native_product, native_invalid, native_power);
+		if (use_k)
+			xVPBLENDMD(native_product, native_product, native_invalid, k4);
+		else
+			xPBLEND.VB(native_product, native_product, native_invalid, native_power);
 		register_both_zero_cold.reset();
-		xMOVAPS(native_power, ptr128[rsp + register_both_zero]);
-		xMOVAPS(native_invalid, ptr128[rsp + register_cancellation]);
-		xPANDN(native_power, native_invalid);
-		xMOVAPS(native_invalid, ptr128[s_vu_soft_zero]);
-		xPBLEND.VB(native_product, native_product, native_invalid, native_power);
-		xPOR(native_power, ptr128[rsp + register_both_zero]);
-		xMOVAPS(ptr128[rsp + register_both_zero], native_power);
+		if (use_k)
+		{
+			// Exact cancellation outside both-zero lanes gives +0; those lanes are zero results too.
+			xKANDNW(k5, k4, k5);
+			xVPTERNLOGD(native_product, native_product, native_product, 0x00, k5);
+			xKORW(k4, k4, k5);
+		}
+		else
+		{
+			xMOVAPS(native_power, ptr128[rsp + register_both_zero]);
+			xMOVAPS(native_invalid, ptr128[rsp + register_cancellation]);
+			xPANDN(native_power, native_invalid);
+			xMOVAPS(native_invalid, ptr128[s_vu_soft_zero]);
+			xPBLEND.VB(native_product, native_product, native_invalid, native_power);
+			xPOR(native_power, ptr128[rsp + register_both_zero]);
+			xMOVAPS(ptr128[rsp + register_both_zero], native_power);
+		}
 		xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
 		xPSUB.D(native_work, ptr128[s_vu_soft_hidden_bit]);
 		xPXOR(native_work, ptr128[s_vu_soft_sign]);
 		// Round-toward-zero saturates a host overflow at max finite. Exclude that
 		// boundary so PS2 extended-exponent results use the exact fallback.
-		xPCMP.GTD(native_work, ptr128[s_vu_soft_safe_range_biased_max]);
-		xMOVAPS(native_invalid, ptr128[rsp + register_both_zero]);
-		xPANDN(native_power, native_invalid, native_work);
-		xMOVMSKPS(eax, native_power);
-		xTEST(eax, eax);
+		if (use_k)
+		{
+			xVPCMPD(k2, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
+			xKANDNW(k2, k4, k2);
+			xKORTESTW(k2, k2);
+		}
+		else
+		{
+			xPCMP.GTD(native_work, ptr128[s_vu_soft_safe_range_biased_max]);
+			xMOVAPS(native_invalid, ptr128[rsp + register_both_zero]);
+			xPANDN(native_power, native_invalid, native_work);
+			xMOVMSKPS(eax, native_power);
+			xTEST(eax, eax);
+		}
 		xForwardJNZ32 register_result_failed;
 		mVUemitUpperInlineCommitResult(mVU, destination, native_product);
 		if (op.WritesAcc())
 			xAND(ptr32[&mVU.regs().accflag], ~static_cast<u32>(_X_Y_Z_W));
 		if (mFLAG.doFlag || needs_status_flags)
 		{
-			// MAC and Z/S of the active lanes from one table index. native_invalid holds the lanes
-			// that became zero (both terms zero or exact cancellation; any other zero or denormal
-			// result failed the range check above). ACC destinations used to take the zero lanes
-			// of the merged ACC and then mask the inactive lanes out again, which is the same.
+			// MAC and Z/S of the active lanes from one table index. The zero lanes (native_invalid
+			// or k4) are both terms zero or exact cancellation; any other zero or denormal result
+			// failed the range check above. ACC destinations used to take the zero lanes of the
+			// merged ACC and then mask the inactive lanes out again, which is the same.
 			xMOVMSKPS(eax, native_product);
-			xMOVMSKPS(edx, native_invalid);
+			if (use_k)
+				xKMOVW(edx, k4);
+			else
+				xMOVMSKPS(edx, native_invalid);
 			mVUemitSoftFastFlagWriteback(mVU, op, true, false, r9d);
 		}
 		if (switch_native_mxcsr)
