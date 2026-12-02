@@ -1701,10 +1701,21 @@ int main()
 	}
 
 	// The VU SRT reciprocal kernel (DIV with Fs = VF0.w, ERCPR, ERSQRT's second step) for every
-	// divisor mantissa at several exponents and both signs, against PS2Float 1.0 / b; each input
-	// is run twice so both the cache miss and the cache hit are checked.
+	// divisor mantissa at several exponents, against PS2Float 1.0 / b.
 	{
 		const Scalar rcp[2] = {scalarWrapper(baseline.vu.softSrtReciprocalExact), scalarWrapper(extended.vu.softSrtReciprocalExact)};
+		for (u32 b : {0u, 0x007fffffu, 0x80000000u, 0x807fffffu})
+		{
+			const u64 expected = (0x20ull << 32) | (b | 0x7fffffffu);
+			for (const Scalar& fn : rcp)
+			{
+				if (fn(b, 0, 0, 0, 0) != expected)
+				{
+					std::printf("FAIL VU SRT reciprocal signed zero divisor %08x\n", b);
+					return 1;
+				}
+			}
+		}
 		u64 checked = 0;
 		for (u32 e : {127u, 1u, 2u, 126u, 200u, 252u, 253u, 254u, 255u})
 		{
@@ -1728,9 +1739,9 @@ int main()
 					}
 			}
 		}
-		std::printf("PASS VU SRT reciprocal kernel: %llu calls (AVX2, AVX-512; miss and hit) vs PS2Float 1/b, all mantissas\n",
+		std::printf("PASS VU SRT reciprocal kernel: %llu calls (AVX2, AVX-512) vs PS2Float 1/b, all mantissas\n",
 			(unsigned long long)checked);
-		// Per-call cost on a mostly-missing stream (random divisors) and a hitting one (1024 values).
+		// Per-call cost with random divisors and with a smaller working set of 1024 values.
 		std::mt19937 brng(0x72637031);
 		std::vector<u32> miss(1 << 21), hit(1 << 21);
 		for (u32& v : miss)

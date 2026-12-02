@@ -83,75 +83,58 @@ static void mVUGenerateLowerSrtReciprocalSoftExactKernel(microVU& mVU)
 {
 	// Internal ABI: eax = raw divisor. Returns eax = raw 1.0/divisor using
 	// the P unit's SRT quotient and edx = current I/D exception bits.
-	constexpr sptr input_raw = 0;
-	constexpr int result_exp = input_raw + 4;
-	constexpr int stack_size = result_exp + 8;
-
 	// No result cache: it hit only half the time in MGS3, and the computation below is one UDIV plus a
 	// correction bit. Without it MGS3's VU1 time dropped 1.6% (Katamari flat) and 64 KB of table went.
 	mVU.softSrtReciprocalExact = xGetAlignedCallTarget();
-	xSUB(rsp, stack_size);
-	xMOV(ptr32[rsp + input_raw], eax);
+	xMOV(r11d, eax);
+	xAND(r11d, 0x80000000);
 	xMOV(edx, eax);
-	xAND(edx, 0x7f800000);
+	xSHR(edx, 23);
+	xAND(edx, 0xff);
 	xForwardJZ32 srt_reciprocal_divisor_zero;
 
-	xSHR(edx, 23);
-	xMOV(ecx, 253);
-	xSUB(ecx, edx);
-	xMOV(ptr32[rsp + result_exp], ecx);
-	xCMP(ecx, 0);
+	xMOV(r9d, 253);
+	xSUB(r9d, edx);
 	xForwardJL32 srt_reciprocal_underflow_initial;
 	// For a normalized 1.0 numerator, exhaustive characterization proves that
 	// the exact SRT quotient is the ordinary truncated 48/24 quotient plus one
 	// divisor-mantissa-indexed correction bit. Keep the established SRT packing
 	// below so normalization, exponent transitions, sign, and underflow remain
 	// identical to the recurrence path.
-	xMOV(r11d, ptr32[rsp + input_raw]);
-	xAND(r11d, 0x7fffff);
-	xOR(r11d, 0x800000);
-	xMOV64(rax, 0x800000000000ULL);
-	xXOR(edx, edx);
-	xUDIV(r11);
-
-	xMOV(ecx, ptr32[rsp + input_raw]);
+	xMOV(ecx, eax);
 	xAND(ecx, 0x7fffff);
+	xLEA(r10d, ptr[rcx + 0x800000]);
+	// EDX:EAX holds 2^47. The largest quotient is 2^24, so DIV r32 cannot trap.
+	xXOR(eax, eax);
+	xMOV(edx, 0x8000);
+	xUDIV(r10d);
 	xMOV64(r10, reinterpret_cast<uptr>(MicroVUSoftFloatTables::reciprocal_correction_lookup));
-	X86SoftFloatEmitter::EmitTableBit(r9d, r10);
-	xADD(eax, r9d);
+	X86SoftFloatEmitter::EmitTableBit(edx, r10);
+	xADD(eax, edx);
 	xCMP(eax, 1 << 24);
 	xForwardJL8 srt_reciprocal_quotient_normalized;
 	xSHR(eax, 1);
-	xINC(ptr32[rsp + result_exp]);
+	xINC(r9d);
 	srt_reciprocal_quotient_normalized.SetTarget();
-	xMOV(edx, ptr32[rsp + result_exp]);
-	xCMP(edx, 1);
+	xCMP(r9d, 1);
 	xForwardJL32 srt_reciprocal_underflow_normalized;
 	xAND(eax, 0x7fffff);
-	xSHL(edx, 23);
-	xOR(eax, edx);
-	xMOV(edx, ptr32[rsp + input_raw]);
-	xAND(edx, 0x80000000);
-	xOR(eax, edx);
+	xSHL(r9d, 23);
+	xOR(eax, r9d);
+	xOR(eax, r11d);
 	xXOR(edx, edx);
-	xForwardJump32 srt_reciprocal_result_ready_normal;
+	xRET();
 
 	srt_reciprocal_divisor_zero.SetTarget();
-	xMOV(eax, ptr32[rsp + input_raw]);
-	xAND(eax, 0x80000000);
+	xMOV(eax, r11d);
 	xOR(eax, 0x7fffffff);
 	xMOV(edx, 0x20);
-	xForwardJump32 srt_reciprocal_result_ready_zero;
+	xRET();
 
 	srt_reciprocal_underflow_initial.SetTarget();
 	srt_reciprocal_underflow_normalized.SetTarget();
-	xMOV(eax, ptr32[rsp + input_raw]);
-	xAND(eax, 0x80000000);
+	xMOV(eax, r11d);
 	xXOR(edx, edx);
-
-	srt_reciprocal_result_ready_normal.SetTarget();
-	srt_reciprocal_result_ready_zero.SetTarget();
-	xADD(rsp, stack_size);
 	xRET();
 }
 
