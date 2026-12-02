@@ -25,6 +25,12 @@ protected:
 
 	ActivePtr* m_active;
 
+	// L0 cache: draws overwhelmingly repeat the previous key, so skip the hash lookup.
+	// ActivePtr objects are heap allocated and only freed in ClearActive()/destructor,
+	// which both reset this (needs proper testing across code cache resets).
+	ActivePtr* m_last_ptr = nullptr;
+	KEY m_last_key = {};
+
 	virtual VALUE GetDefaultFunction(KEY key) = 0;
 
 public:
@@ -41,6 +47,12 @@ public:
 
 	VALUE operator[](KEY key)
 	{
+		if (m_last_ptr && m_last_key == key) [[likely]]
+		{
+			m_active = m_last_ptr;
+			return m_active->f;
+		}
+
 		m_active = NULL;
 
 		auto it = m_map_active.find(key);
@@ -64,7 +76,21 @@ public:
 			m_active = p;
 		}
 
+		m_last_key = key;
+		m_last_ptr = m_active;
+
 		return m_active->f;
+	}
+
+	// Drops all cached function pointers (and their stats). Must be called whenever the
+	// generated code they point at is invalidated, otherwise stale pointers are returned.
+	void ClearActive()
+	{
+		for (auto& i : m_map_active)
+			delete i.second;
+		m_map_active.clear();
+		m_active = NULL;
+		m_last_ptr = nullptr;
 	}
 
 	void UpdateStats(u64 frame, u64 ticks, int actual, int total, int prims)
@@ -166,6 +192,7 @@ public:
 	void Clear()
 	{
 		m_cgmap.clear();
+		this->ClearActive();
 	}
 
 	VALUE GetDefaultFunction(KEY key)
