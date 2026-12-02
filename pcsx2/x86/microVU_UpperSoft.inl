@@ -396,8 +396,11 @@ static void mVUemitSoftSFlagWriteback(microVU& mVU, const x32& current, const x3
 // the result struct and then (ACC destinations) masking the MAC and rebuilding the status from it, which
 // gave the same bits. For MADD/MSUB the sticky status also takes the multiply stage's Z/S from
 // mul_stage. Clobbers eax, ecx, edx, r11 (only for a far table) and EFLAGS. Needs proper testing.
+// overflow_lanes: a byte holding (in VU lane order, like accflag) lanes whose results overflowed (an
+// overflowed ACC kept, or a product beyond E=255 giving +-max). The written ones add MAC O and status O;
+// eax/edx must already show their sign and no zero.
 static void mVUemitSoftFastFlagWriteback(microVU& mVU, VuUpperFmacSoftDescriptor op, bool zero_mask_in_edx,
-	bool all_zero, const x32& mul_stage = xEmptyReg)
+	bool all_zero, const x32& mul_stage = xEmptyReg, const xIndirect8* overflow_lanes = nullptr)
 {
 	const bool write_mac = mFLAG.doFlag;
 	const bool write_status = mVUupperSoftNeedsStatusValue(mVU);
@@ -413,10 +416,27 @@ static void mVUemitSoftFastFlagWriteback(microVU& mVU, VuUpperFmacSoftDescriptor
 	if (lanes != 0xf)
 		xAND(eax, lanes | (lanes << 4));
 	if (write_status)
+	{
 		xMOVZX(edx, ptr8[mVUemitTableAddress(&s_vu_soft_mac_status, rax, 1, offsetof(VuSoftMacStatusTable, status))]);
+		if (overflow_lanes)
+		{
+			xTEST(*overflow_lanes, _X_Y_Z_W);
+			xSETNZ(cl);
+			xMOVZX(ecx, cl);
+			xSHL(ecx, 3); // O
+			xOR(edx, ecx);
+		}
+	}
 	if (write_mac)
 	{
 		xMOVZX(eax, ptr8[mVUemitTableAddress(&s_vu_soft_mac_status, rax, 1)]);
+		if (overflow_lanes)
+		{
+			xMOVZX(ecx, *overflow_lanes);
+			xAND(ecx, _X_Y_Z_W);
+			xSHL(ecx, 12);
+			xOR(eax, ecx);
+		}
 		mVUallocMFLAGb(mVU, eax, mFLAG.write);
 	}
 	if (write_status)
@@ -3284,6 +3304,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 	const bool emit_stackless_prefix =
 		native_path_available && !needs_mac_flags && !needs_status_flags;
 	std::optional<xForwardJump32> fast_normal_finished;
+	std::optional<xForwardJump32> fast_overflow_finished; // MUL lanes whose PS2 product overflows
 	std::optional<xForwardJump32> stackless_mul_finished;
 	std::optional<mVUColdSection> cold_tail; // opened after the first fast path's success
 	xmm native_product, native_operand, native_work, native_invalid, native_power;
@@ -3793,6 +3814,52 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 				xVPCMPD(k6, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
 				xKANDNW(k6, k1, k6);
 				xKTESTW(k6, k7);
+				xForwardJNZ32 result_check_failed;
+				mVUColdSection overflow_cold(mVU, "mul_product_overflow");
+				result_check_failed.SetTarget();
+				// A lane whose PS2 product certainly overflows (Ea + Eb - 127 > 255, no E=0 input) is +-max (sign
+				// of the product) with O set, and an ACC destination becomes overflowed (PS2Float::DoMul). Katamari
+				// sent ~17M such MULs per 40 s to the exact kernel. Any other failing lane still goes there.
+				// Needs proper testing in games (harness: inline_tests).
+				xKANDW(k6, k6, k7);
+				mVUemitUpperInlinePrepareOperand(native_invalid, operand, variant);
+				xPSRL.D(native_power, source, 23);
+				xPAND(native_power, ptr128[s_vu_soft_exp_mask]);
+				xPSRL.D(native_work, native_invalid, 23);
+				xPAND(native_work, ptr128[s_vu_soft_exp_mask]);
+				xVPTESTMD(k4, native_power, native_power, k7);
+				xVPTESTMD(k4, native_work, native_work, k4);
+				xPADD.D(native_power, native_work);
+				xVPCMPD(k4, native_power, ptr128[s_vu_soft_exp_sum_382], 6, k4);
+				xKANDNW(k5, k4, k6);
+				xKORTESTW(k5, k5);
+				fast_result_failed.emplace(Jcc_NotZero);
+				xPXOR(native_invalid, source, native_invalid);
+				xPOR(native_invalid, ptr128[s_vu_soft_abs]);
+				if (!operand_is_vf0_one)
+					xPADD.D(native_product, ptr128[rsp + fast_rebias]);
+				xVPBLENDMD(native_product, native_product, native_invalid, k4);
+				if (switch_native_mxcsr)
+					xLDMXCSR(ptr32[mVU.index == 0 ? &EmuConfig.Cpu.VU0FPCR.bitmask : &EmuConfig.Cpu.VU1FPCR.bitmask]);
+				mVUemitUpperInlineCommitResult(mVU, destination, native_product);
+				xKMOVW(eax, k4);
+				xMOVZX(eax, ptr8[mVUemitTableAddress(s_vu_soft_lane_mask, rax, 1)]);
+				xMOV(ptr32[rsp + fast_rebias], eax); // overflowed lanes, VU order (the rebias is spent)
+				if (op.WritesAcc())
+				{
+					xAND(ptr8[&mVU.regs().accflag], static_cast<u8>(~_X_Y_Z_W));
+					xOR(ptr8[&mVU.regs().accflag], al);
+				}
+				if (mFLAG.doFlag || needs_status_flags)
+				{
+					xMOVMSKPS(eax, native_product);
+					xKMOVW(edx, k1);
+					const xIndirect8 overflow_lanes = ptr8[rsp + fast_rebias];
+					mVUemitSoftFastFlagWriteback(mVU, op, true, false, xEmptyReg, &overflow_lanes);
+				}
+				mVUemitUpperSoftStackFree(fast_stack_size);
+				mVUemitSoftProfileCount(AVX512Profile::VuMulFastDone);
+				fast_overflow_finished.emplace();
 			}
 			else
 			{
@@ -3800,8 +3867,8 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 				xPANDN(native_power, native_invalid, native_work);
 				xMOVMSKPS(eax, native_power);
 				xAND(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
+				fast_result_failed.emplace(Jcc_NotZero);
 			}
-			fast_result_failed.emplace(Jcc_NotZero);
 			// Undo the E=255 input scaling (zero for other lanes and for zero products).
 			if (!operand_is_vf0_one)
 				xPADD.D(native_product, ptr128[rsp + fast_rebias]);
@@ -3890,6 +3957,8 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 		mVUemitUpperSoftStackFree(outlined_stack_size);
 		if (fast_normal_finished.has_value())
 			fast_normal_finished->SetTarget();
+		if (fast_overflow_finished.has_value())
+			fast_overflow_finished->SetTarget();
 		cold_tail.reset(); // back on the hot path right after the first fast path's success
 		if (stackless_mul_finished.has_value())
 			stackless_mul_finished->SetTarget();
@@ -4461,31 +4530,102 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		constexpr int register_source = register_cancellation + 16;
 		constexpr int register_operand = register_source + 16;
 		constexpr int register_booth_correction = register_operand + 16;
-		constexpr int register_booth_lane_mask = register_booth_correction + 16;
+		constexpr int register_acc_overflow_result = register_booth_correction + 16; // overflowed ACC lanes
+		constexpr int register_special_lanes = register_acc_overflow_result + 16; // retry: x86 mask, VU mask
+		constexpr int register_booth_lane_mask = register_special_lanes + 16;
 		constexpr int register_stack_size = (register_booth_lane_mask + 4 + 15) & ~15;
 		mVUemitUpperSoftStackAlloc(register_stack_size);
 		if (switch_native_mxcsr)
 			xLDMXCSR(ptr32[&s_vu_soft_truncate_daz_ftz_mxcsr]);
 
-		// Only the written lanes matter: their results clear just their own accflag bits below, and an
-		// overflowed ACC lane the instruction does not write is neither read nor changed. Testing all four
-		// sent every MADD to the exact kernel while any other lane of ACC stayed overflowed (Katamari:
-		// ~20M per 40 s).
-		xTEST(ptr8[&mVU.regs().accflag], _X_Y_Z_W);
-		xForwardJNZ32 register_acc_overflow_failed;
-		std::optional<xForwardJump32> register_input_failed;
-		std::optional<xForwardJump32> register_corrected_product_failed;
 		// AVX-512: the lane masks live in k registers instead of stack vectors, which removes the mask
 		// spills/reloads, MOVMSKPS+TEST pairs and the two-uop VPBLENDVBs (all legacy-decode bytes on
 		// the VU1 thread). k1 = product is a PS2 zero, k3 = ACC is a PS2 zero, k4 = both zero (later
-		// also exact cancellation), k5 = cancellation, k2/k6 scratch. SoftFloat code owns k1-k6 within
-		// one instruction; the only call (Booth kernel, cold path) restores k1 afterwards.
+		// also exact cancellation), k5 = cancellation, k7 = written lanes whose ACC is overflowed,
+		// k2/k6 scratch. SoftFloat code owns k1-k7 within one instruction; the only call (Booth kernel,
+		// cold path) restores k1 afterwards.
 		// PCSX2_VU_SOFT_NO_KMASK=1 keeps the vector form. Needs proper testing.
 		static const bool s_no_kmask = [] {
 			const char* env = std::getenv("PCSX2_VU_SOFT_NO_KMASK");
 			return env && env[0] == '1';
 		}();
 		const bool use_k = x86Emitter::avx512.HasCore() && !s_no_kmask;
+
+		if (AVX512Profile::Enabled())
+		{
+			xMOVZX(eax, ptr8[&mVU.regs().accflag]);
+			xAND(eax, _X_Y_Z_W);
+			xForwardJZ8 acc_ovf_none;
+			xCMP(eax, _X_Y_Z_W);
+			xForwardJNE8 acc_ovf_mixed;
+			mVUemitSoftProfileCount(AVX512Profile::VuMaddAccOvfAllLanes);
+			xForwardJump8 acc_ovf_counted;
+			acc_ovf_mixed.SetTarget();
+			mVUemitSoftProfileCount(AVX512Profile::VuMaddAccOvfMixed);
+			acc_ovf_counted.SetTarget();
+			if (needs_result_flags)
+				mVUemitSoftProfileCount(AVX512Profile::VuMaddAccOvfFlags);
+			acc_ovf_none.SetTarget();
+		}
+		// Only the written lanes matter: an overflowed ACC lane the instruction does not write is neither
+		// read nor changed. Testing all four sent every MADD to the exact kernel while any other lane of
+		// ACC stayed overflowed.
+		// A written lane whose ACC overflowed takes PS2Float's rule instead (DetermineMacException): unless
+		// its product overflows (which fails the product range check below), the result is the ACC value,
+		// MAC O is set with S from that value, and the lane stays overflowed. Katamari had ~21M such MADDs
+		// per 40 s, all with other lanes ordinary, all needing flags; the exact kernel took them. The k-mask
+		// path keeps those lanes in k7 and patches them at the end. Needs proper testing in games
+		// (harness: inline_tests fast vs exact, random accflag).
+		std::optional<xForwardJump32> register_acc_overflow_failed;
+		std::optional<xForwardJump32> register_acc_overflow_product_edge;
+		if (use_k)
+		{
+			xKXORW(k7, k7, k7);
+			xTEST(ptr8[&mVU.regs().accflag], _X_Y_Z_W);
+			xForwardJNZ32 acc_overflow_lanes;
+			mVUColdSection acc_overflow_cold(mVU, "madd_acc_overflow_lanes");
+			acc_overflow_lanes.SetTarget();
+			xMOVZX(eax, ptr8[&mVU.regs().accflag]);
+			xAND(eax, _X_Y_Z_W);
+			xMOVZX(eax, ptr8[mVUemitTableAddress(s_vu_soft_lane_mask, rax, 1)]);
+			xKMOVW(k7, eax);
+			// An overflowed lane whose ACC is a PS2 zero reports Z instead of O (PS2Float checks zero
+			// first). Games keep +-max there; leave the rest to the exact kernel.
+			xVPTESTNMD(k6, accumulator, ptr128[s_vu_soft_exp_field], k7);
+			xKORTESTW(k6, k6);
+			register_acc_overflow_failed.emplace(Jcc_NotZero);
+			// Their result is the ACC, or +-max (sign of the product, flipped for MSUB) where the product
+			// overflows too. PS2Float::DoMul overflows when Ea + Eb - 127 > 255 (E=0 inputs never do);
+			// at exactly 255 it depends on the Booth mantissa product, so that case goes exact. The
+			// product itself is not needed for these lanes, so the range and Booth checks skip them.
+			mVUemitUpperInlinePrepareOperand(native_work, operand, variant);
+			xPSRL.D(native_power, source, 23);
+			xPAND(native_power, ptr128[s_vu_soft_exp_mask]);
+			xPSRL.D(native_invalid, native_work, 23);
+			xPAND(native_invalid, ptr128[s_vu_soft_exp_mask]);
+			xVPTESTMD(k6, native_power, native_power, k7);
+			xVPTESTMD(k6, native_invalid, native_invalid, k6); // both exponents nonzero
+			xPADD.D(native_power, native_invalid);
+			// A product that may underflow sets the multiply stage's sticky U; leave that to exact too.
+			xVPCMPD(k5, native_power, ptr128[s_vu_soft_exp_sum_382], 0, k6);
+			xVPCMPD(k4, native_power, ptr128[s_vu_soft_exp_sum_128], 1, k6);
+			xKORTESTW(k5, k4);
+			register_acc_overflow_product_edge.emplace(Jcc_NotZero);
+			xVPCMPD(k6, native_power, ptr128[s_vu_soft_exp_sum_382], 6, k6); // product overflows
+			xPXOR(native_invalid, source, native_work);
+			if (op.IsKind(VuUpperFmacSoftKind::Msub))
+				xPXOR(native_invalid, ptr128[s_vu_soft_sign]);
+			xPOR(native_invalid, ptr128[s_vu_soft_abs]);
+			xVPBLENDMD(native_power, accumulator, native_invalid, k6);
+			xMOVAPS(ptr128[rsp + register_acc_overflow_result], native_power);
+		}
+		else
+		{
+			xTEST(ptr8[&mVU.regs().accflag], _X_Y_Z_W);
+			register_acc_overflow_failed.emplace(Jcc_NotZero);
+		}
+		std::optional<xForwardJump32> register_input_failed;
+		std::optional<xForwardJump32> register_corrected_product_failed;
 		// Single-lane MADDs mostly have an E=255 input, so they go straight to the E=255 retry below
 		// (which also handles unscaled lanes) instead of failing this attempt first.
 		std::optional<xForwardJump32> ss_direct;
@@ -4518,6 +4658,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 				xPAND(native_work, ptr128[s_vu_soft_mantissa]);
 				xVPCMPD(k6, native_work, ptr128[s_vu_soft_borrow_limit], 2, k2); // LE
 				xKANDNW(k6, k1, k6);
+				xKANDNW(k6, k7, k6); // overflowed ACC lanes do not use the product
 				xKORTESTW(k6, k6);
 				booth_needed.emplace(Jcc_NotZero);
 				xMUL.PS(native_product, native_operand);
@@ -4555,6 +4696,13 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			}
 			std::optional<mVUColdSection> register_booth_cold(std::in_place, mVU, "madd_reg_booth");
 			booth_needed->SetTarget();
+			if (use_k && AVX512Profile::Enabled())
+			{
+				xKORTESTW(k7, k7);
+				xForwardJZ8 no_ovf;
+				mVUemitSoftProfileCount(AVX512Profile::VuMaddAccOvfBooth);
+				no_ovf.SetTarget();
+			}
 			if (use_k)
 			{
 				// native_product/native_operand still hold the (lane-blended) inputs here.
@@ -4615,6 +4763,13 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xMOVAPS(native_work, ptr128[rsp + register_input_zero]);
 			xPANDN(native_work, native_invalid);
 			xMOVMSKPS(eax, native_work);
+			if (use_k)
+			{
+				// Overflowed ACC lanes skip the product (the kernel call leaves k7 alone).
+				xKMOVW(ecx, k7);
+				xNOT(ecx);
+				xAND(eax, ecx);
+			}
 			xTEST(eax, eax);
 			register_corrected_product_failed.emplace(Jcc_NotZero);
 			xMOV(eax, ptr32[rsp + register_booth_lane_mask]);
@@ -4657,6 +4812,22 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		{
 			xVPCMPD(k2, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
 			xKANDNW(k2, k1, k2);
+			xKANDNW(k2, k7, k2);
+			if (AVX512Profile::Enabled())
+			{
+				xKORTESTW(k7, k7);
+				xForwardJZ8 no_ovf;
+				xKTESTW(k2, k7);
+				xForwardJZ8 not_ovf_lane;
+				mVUemitSoftProfileCount(AVX512Profile::VuMaddAccOvfProductOvfLane);
+				not_ovf_lane.SetTarget();
+				xKANDNW(k6, k7, k2);
+				xKORTESTW(k6, k6);
+				xForwardJZ8 not_other_lane;
+				mVUemitSoftProfileCount(AVX512Profile::VuMaddAccOvfProductOtherLane);
+				not_other_lane.SetTarget();
+				no_ovf.SetTarget();
+			}
 			xKORTESTW(k2, k2);
 		}
 		else
@@ -4671,8 +4842,16 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		if (needs_status_flags)
 		{
 			// Multiply-stage Z/S for the sticky status, kept in r9d (no calls before the flag
-			// writeback below) instead of the result struct.
-			xMOVMSKPS(eax, native_product);
+			// writeback below) instead of the result struct. Overflowed ACC lanes may multiply E=255
+			// inputs (a host NaN keeps its own sign), so their S is the sign product of the inputs.
+			if (use_k)
+			{
+				xPXOR(native_work, source, native_operand);
+				xVPBLENDMD(native_work, native_product, native_work, k7);
+				xMOVMSKPS(eax, native_work);
+			}
+			else
+				xMOVMSKPS(eax, native_product);
 			xAND(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
 			xXOR(r9d, r9d);
 			xTEST(eax, eax);
@@ -4699,9 +4878,19 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xBLEND.PS(native_operand, ptr128[s_vu_soft_float_one],
 				(~s_vu_soft_lane_mask[_X_Y_Z_W]) & 0xf);
 		xPAND(native_work, native_operand, ptr128[s_vu_soft_abs]);
-		xPCMP.GTD(native_invalid, native_work, ptr128[s_vu_soft_max_finite]);
-		xMOVMSKPS(eax, native_invalid);
-		xTEST(eax, eax);
+		if (use_k)
+		{
+			// ACC E=255 fails, except in the overflowed lanes (k7), whose sum is replaced below.
+			xVPCMPD(k6, native_work, ptr128[s_vu_soft_max_finite], 6);
+			xKANDNW(k6, k7, k6);
+			xKORTESTW(k6, k6);
+		}
+		else
+		{
+			xPCMP.GTD(native_invalid, native_work, ptr128[s_vu_soft_max_finite]);
+			xMOVMSKPS(eax, native_invalid);
+			xTEST(eax, eax);
+		}
 		xForwardJNZ32 register_acc_input_failed;
 		if (use_k)
 		{
@@ -4830,6 +5019,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		{
 			xVPCMPD(k2, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
 			xKANDNW(k2, k4, k2);
+			xKANDNW(k2, k7, k2);
 			xKORTESTW(k2, k2);
 		}
 		else
@@ -4841,8 +5031,15 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xTEST(eax, eax);
 		}
 		xForwardJNZ32 register_result_failed;
+		// Overflowed ACC lanes (k7) take the result computed on entry; they stay overflowed, so accflag is
+		// left alone (the other written lanes were clear on entry and still are).
+		if (use_k)
+		{
+			xMOVAPS(native_work, ptr128[rsp + register_acc_overflow_result]);
+			xVPBLENDMD(native_product, native_product, native_work, k7);
+		}
 		mVUemitUpperInlineCommitResult(mVU, destination, native_product);
-		if (op.WritesAcc())
+		if (op.WritesAcc() && !use_k)
 			xAND(ptr8[&mVU.regs().accflag], static_cast<u8>(~_X_Y_Z_W));
 		if (mFLAG.doFlag || needs_status_flags)
 		{
@@ -4850,12 +5047,17 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			// or k4) are both terms zero or exact cancellation; any other zero or denormal result
 			// failed the range check above. ACC destinations used to take the zero lanes of the
 			// merged ACC and then mask the inactive lanes out again, which is the same.
+			// Overflowed ACC lanes are not zero lanes; they add MAC O and status O from accflag.
 			xMOVMSKPS(eax, native_product);
 			if (use_k)
+			{
+				xKANDNW(k4, k7, k4);
 				xKMOVW(edx, k4);
+			}
 			else
 				xMOVMSKPS(edx, native_invalid);
-			mVUemitSoftFastFlagWriteback(mVU, op, true, false, r9d);
+			const xIndirect8 accflag_byte = ptr8[&mVU.regs().accflag];
+			mVUemitSoftFastFlagWriteback(mVU, op, true, false, r9d, use_k ? &accflag_byte : nullptr);
 		}
 		if (switch_native_mxcsr)
 			xLDMXCSR(ptr32[mVU.index == 0 ? &EmuConfig.Cpu.VU0FPCR.bitmask : &EmuConfig.Cpu.VU1FPCR.bitmask]);
@@ -4894,8 +5096,48 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 				register_corrected_product_failed->SetTarget();
 				register_corrected_product_failed.reset();
 			}
+			// Overflowed ACC lanes (accflag) follow the register path's rule here too: their result (the
+			// ACC or +-max) was computed on entry, so the product, ACC and result checks skip them. The k
+			// registers are all taken, so the mask is reloaded from accflag where it is needed.
+			const auto load_acc_overflow_lanes = [](const xRegisterK& k) {
+				xMOV(eax, ptr32[rsp + register_special_lanes]);
+				xKMOVW(k, eax);
+			};
 			mVUemitUpperInlineCopyInactiveOne(mVU, native_product, source);
 			mVUemitUpperInlinePrepareOperandOne(mVU, native_operand, operand, variant);
+			// Special lanes, whose result does not need the product: overflowed ACC lanes (result computed
+			// on entry) and lanes whose PS2 product certainly overflows (Ea + Eb - 127 > 255, no E=0 input):
+			// PS2Float gives +-max there (sign of the product, flipped for MSUB) with O set, whatever the ACC,
+			// and an ACC destination becomes overflowed. Katamari multiplied such pairs ~16M times per 40 s,
+			// every one through the exact kernel before. Inactive lanes hold 1.0 and never qualify.
+			// Needs proper testing in games (harness: inline_tests fast vs exact).
+			xMOVZX(eax, ptr8[&mVU.regs().accflag]);
+			xAND(eax, _X_Y_Z_W);
+			xMOVZX(eax, ptr8[mVUemitTableAddress(s_vu_soft_lane_mask, rax, 1)]);
+			xKMOVW(k6, eax);
+			xPSRL.D(native_power, native_product, 23);
+			xPAND(native_power, ptr128[s_vu_soft_exp_mask]);
+			xPSRL.D(native_work, native_operand, 23);
+			xPAND(native_work, ptr128[s_vu_soft_exp_mask]);
+			xVPTESTMD(k5, native_power, native_power);
+			xVPTESTMD(k5, native_work, native_work, k5);
+			xPADD.D(native_power, native_work);
+			xVPCMPD(k5, native_power, ptr128[s_vu_soft_exp_sum_382], 6, k5); // product overflows
+			xKORTESTW(k5, k5);
+			xForwardJZ32 retry_no_product_overflow;
+			xPXOR(native_invalid, native_product, native_operand);
+			if (op.IsKind(VuUpperFmacSoftKind::Msub))
+				xPXOR(native_invalid, ptr128[s_vu_soft_sign]);
+			xPOR(native_invalid, ptr128[s_vu_soft_abs]);
+			xMOVAPS(native_work, ptr128[rsp + register_acc_overflow_result]);
+			xVPBLENDMD(native_work, native_work, native_invalid, k5);
+			xMOVAPS(ptr128[rsp + register_acc_overflow_result], native_work);
+			xKORW(k6, k6, k5);
+			retry_no_product_overflow.SetTarget();
+			xKMOVW(eax, k6);
+			xMOV(ptr32[rsp + register_special_lanes], eax);
+			xMOVZX(eax, ptr8[mVUemitTableAddress(s_vu_soft_lane_mask, rax, 1)]);
+			xMOV(ptr32[rsp + register_special_lanes + 4], eax);
 			xPAND(native_power, native_product, ptr128[s_vu_soft_abs]);
 			xPAND(native_work, native_operand, ptr128[s_vu_soft_abs]);
 			xVPCMPD(k2, native_power, ptr128[s_vu_soft_max_finite], 6); // Fs E=255
@@ -4911,6 +5153,8 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xVPCMPD(k5, native_invalid, ptr128[s_vu_soft_max_finite], 6); // ACC E=255
 			xKANDNW(k5, k1, k5);
 			xKANDNW(k5, k7, k5);
+			load_acc_overflow_lanes(k6);
+			xKANDNW(k5, k6, k5); // an overflowed ACC is not added, so its lane needs no scaling
 			xKORW(k7, k7, k5); // scaled lanes (none: an ordinary attempt, as for direct single-lane entries)
 			xVPTERNLOGD(native_invalid, native_invalid, native_invalid, 0xff, k5, true);
 			xMOVAPS(ptr128[rsp + retry_after_mul], native_invalid);
@@ -4930,6 +5174,8 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xPAND(native_work, ptr128[s_vu_soft_mantissa]);
 			xVPCMPD(k6, native_work, ptr128[s_vu_soft_borrow_limit], 2, k4);
 			xKANDNW(k6, k1, k6);
+			load_acc_overflow_lanes(k3); // k2/k3 are free once the inputs are scaled
+			xKANDNW(k6, k3, k6);
 			xKORTESTW(k6, k6);
 			xForwardJNZ32 retry_booth;
 			xMUL.PS(native_product, native_operand);
@@ -4958,6 +5204,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xPAND(native_power, native_product, ptr128[s_vu_soft_abs]);
 			xVPCMPD(k6, native_power, ptr128[s_vu_soft_max_safe], 6);
 			xKANDNW(k6, k1, k6);
+			xKANDNW(k6, k3, k6);
 			xKORTESTW(k6, k6);
 			retry_fail(Jcc_NotZero, AVX512Profile::VuMaddRetryProduct);
 			xPSUB.D(native_product, native_work);
@@ -4984,6 +5231,8 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
 			xVPCMPD(k6, native_work, ptr128[s_vu_soft_max_safe], 6);
 			xKANDNW(k6, k1, k6);
+			load_acc_overflow_lanes(k3); // reload after the kernel call
+			xKANDNW(k6, k3, k6);
 			xKORTESTW(k6, k6);
 			retry_fail(Jcc_NotZero, AVX512Profile::VuMaddRetryProduct);
 			xMOV(eax, ptr32[rsp + register_booth_lane_mask]);
@@ -5000,6 +5249,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xPXOR(native_work, ptr128[s_vu_soft_sign]);
 			xVPCMPD(k6, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
 			xKANDNW(k6, k1, k6);
+			xKANDNW(k6, k3, k6);
 			xKORTESTW(k6, k6);
 			retry_fail(Jcc_NotZero, AVX512Profile::VuMaddRetryProduct);
 			// Scale the products of the ACC-only lanes; they must stay normal (E >= 2).
@@ -5037,6 +5287,8 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xVPCMPD(k6, native_work, ptr128[s_vu_soft_max_finite], 6);
 			xKANDNW(k6, k7, k6);
 			xKANDNW(k6, k1, k6);
+			load_acc_overflow_lanes(k2);
+			xKANDNW(k6, k2, k6);
 			xKORTESTW(k6, k6);
 			retry_fail(Jcc_NotZero, AVX512Profile::VuMaddRetryAccBig);
 			xVPCMPD(k3, native_work, ptr128[s_vu_soft_hidden_bit], 1); // ACC zero
@@ -5095,20 +5347,30 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xVPCMPD(k2, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
 			xKANDNW(k2, k4, k2);
 			xKANDNW(k2, k1, k2);
+			load_acc_overflow_lanes(k3);
+			xKANDNW(k2, k3, k2);
 			xKORTESTW(k2, k2);
 			retry_fail(Jcc_NotZero, AVX512Profile::VuMaddRetryResult);
 			// Undo the scaling on the nonzero results (product-zero lanes were never scaled).
 			xVPTERNLOGD(native_power, native_power, native_power, 0xff, k4, true);
 			xPANDN(native_power, native_power, ptr128[rsp + retry_rebias]);
 			xPADD.D(native_product, native_power);
+			// Special lanes take their precomputed result (ACC or +-max).
+			xMOVAPS(native_work, ptr128[rsp + register_acc_overflow_result]);
+			xVPBLENDMD(native_product, native_product, native_work, k3);
 			mVUemitUpperInlineCommitResult(mVU, destination, native_product);
 			if (op.WritesAcc())
-				xAND(ptr8[&mVU.regs().accflag], static_cast<u8>(~_X_Y_Z_W));
+			{
+				xMOV(eax, ptr32[rsp + register_special_lanes + 4]);
+				xOR(ptr8[&mVU.regs().accflag], al); // the special lanes are overflowed results
+			}
 			if (mFLAG.doFlag || needs_status_flags)
 			{
 				xMOVMSKPS(eax, native_product);
+				xKANDNW(k4, k3, k4);
 				xKMOVW(edx, k4);
-				mVUemitSoftFastFlagWriteback(mVU, op, true, false, r9d);
+				const xIndirect8 special_lanes_vu = ptr8[rsp + register_special_lanes + 4];
+				mVUemitSoftFastFlagWriteback(mVU, op, true, false, r9d, &special_lanes_vu);
 			}
 			if (switch_native_mxcsr)
 				xLDMXCSR(ptr32[mVU.index == 0 ? &EmuConfig.Cpu.VU0FPCR.bitmask : &EmuConfig.Cpu.VU1FPCR.bitmask]);
@@ -5128,6 +5390,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		{
 			mVUSoftFailureJoin failures;
 			failures.Bind(register_acc_overflow_failed, AVX512Profile::VuMaddFailAccOverflow);
+			failures.Bind(register_acc_overflow_product_edge, AVX512Profile::VuMaddRetryAccOverflow);
 			failures.Bind(register_input_failed, AVX512Profile::VuMaddFailInput);
 			if (!AVX512Profile::Enabled() && !use_k)
 				failures.Bind(register_product_failed, AVX512Profile::VuMaddFailProduct);

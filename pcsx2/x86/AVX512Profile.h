@@ -120,6 +120,14 @@ namespace AVX512Profile
 		Vu1CacheReset,
 		Vu1CacheResetCold, // subset of Vu1CacheReset where the cold region filled first
 		Vu1ResetMainKB, // main-region KB in use at each reset (sum)
+		// MADD register path entries whose written lanes include an overflowed ACC lane
+		VuMaddAccOvfAllLanes, // every written lane overflowed
+		VuMaddAccOvfMixed, // some written lanes overflowed
+		VuMaddAccOvfFlags, // either, and the instruction needs MAC/status results
+		VuMaddRetryAccOverflow, // a register-path failure with overflowed ACC lanes, sent to the exact kernel
+		VuMaddAccOvfProductOvfLane, // with overflowed ACC lanes: product range failed in such a lane
+		VuMaddAccOvfProductOtherLane, // ... failed in an ordinary lane
+		VuMaddAccOvfBooth, // ... the Booth path was taken
 		Vu1SearchMiss, // quick-reference miss that walked the program list
 		Vu1SearchCompared, // programs compared during those walks
 		SoftCounterCount
