@@ -371,6 +371,10 @@ _mVUt void mVUcleanUp()
 		(mVU.coldNext > mVU.coldEnd - (mVUcacheSafeZone * _1mb)))
 	{
 		Console.WriteLn(vuIndex ? Color_Orange : Color_Magenta, "microVU%d: Program cache limit reached.", mVU.index);
+		mVUcountCompile(mVU, AVX512Profile::Vu1CacheReset);
+		if (mVU.coldNext > mVU.coldEnd - (mVUcacheSafeZone * _1mb))
+			mVUcountCompile(mVU, AVX512Profile::Vu1CacheResetCold);
+		mVUcountCompile(mVU, AVX512Profile::Vu1ResetMainKB, static_cast<u64>(xGetPtr() - mVU.prog.x86start) / 1024);
 		mVUreset(mVU, false);
 	}
 

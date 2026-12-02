@@ -378,6 +378,14 @@ void sortVector(T& v)
 	sort(v.begin(), v.end());
 }
 
+// Compile-activity counters for the opt-in AVX512Profile (VU1 only).
+static __fi void mVUcountCompile(const microVU& mVU, AVX512Profile::SoftCounter counter, u64 n = 1)
+{
+	static const bool enabled = AVX512Profile::Enabled();
+	if (enabled && mVU.index)
+		*AVX512Profile::SoftCounterPtr(counter) += n;
+}
+
 // Include all the *.inl files (microVU compiles as 1 Translation Unit)
 #include "microVU_Clamp.inl"
 #include "microVU_Misc.inl"

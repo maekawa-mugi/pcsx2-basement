@@ -10,7 +10,8 @@
 #include "common/StringUtil.h"
 
 static constexpr size_t mVUsoftDivCapTailReserve = 256;
-static constexpr size_t mVUcacheColdSize = 16 * _1mb;
+// The cold region takes a quarter of the code cache (16 MB of the default 64 MB).
+static constexpr size_t mVUcacheColdDivisor = 4;
 
 //------------------------------------------------------------------
 // Micro VU - Main Functions
@@ -28,13 +29,14 @@ void mVUinit(microVU& mVU, uint vuIndex)
 	mVU.progSize     = (mVU.index ? 0x4000 : 0x1000) / 4;
 	mVU.progMemMask  =  mVU.progSize-1;
 	mVU.cache        = vuIndex ? SysMemory::GetVU1Rec() : SysMemory::GetVU0Rec();
+	const size_t rec_size = static_cast<size_t>((vuIndex ? SysMemory::GetVU1RecEnd() : SysMemory::GetVU0RecEnd()) - mVU.cache);
 	mVU.prog.x86end  = (vuIndex ? SysMemory::GetVU1RecEnd() : SysMemory::GetVU0RecEnd()) - (mVUcacheSafeZone * _1mb);
 	// Keep the cold DIV cap fallback outside normal program allocation.
 	mVU.prog.x86end -= mVUsoftDivCapTailReserve;
-	// The last 16 MB (before the safe zone above) hold the soft-float slow paths that mVUColdSection
+	// The last quarter (before the safe zone above) holds the soft-float slow paths that mVUColdSection
 	// moves out of the block stream; the program code stops a safe zone short of them.
 	mVU.coldEnd = mVU.prog.x86end;
-	mVU.coldStart = mVU.coldEnd - mVUcacheColdSize;
+	mVU.coldStart = mVU.coldEnd - rec_size / mVUcacheColdDivisor;
 	mVU.prog.x86end = mVU.coldStart - (mVUcacheSafeZone * _1mb);
 	mVU.coldNext = mVU.coldStart;
 	mVU.coldPtr = nullptr;
@@ -201,6 +203,7 @@ __ri microProgram* mVUcreateProg(microVU& mVU, int startPC)
 	prog->idx = mVU.prog.total++;
 	prog->ranges = new std::deque<microRange>();
 	prog->startPC = startPC;
+	mVUcountCompile(mVU, AVX512Profile::Vu1CreateProg);
 	if(doWholeProgCompare)
 		mVUcacheProg(mVU, *prog); // Cache Micro Program
 	double cacheSize = (double)((uptr)mVU.prog.x86end - (uptr)mVU.prog.x86start);
@@ -314,8 +317,10 @@ _mVUt __fi void* mVUsearchProg(u32 startPC, uptr pState)
 
 	if (!quick.prog) // If null, we need to search for new program
 	{
+		mVUcountCompile(mVU, AVX512Profile::Vu1SearchMiss);
 		for (auto it = list->begin(); it != list->end(); ++it)
 		{
+			mVUcountCompile(mVU, AVX512Profile::Vu1SearchCompared);
 			bool b = mVUcmpProg(mVU, *it[0]);
 
 			if (b)

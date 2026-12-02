@@ -1079,6 +1079,8 @@ void* mVUcompile(microVU& mVU, u32 startPC, uptr pState)
 
 perf_and_return:
 	mVU.regAlloc->profileBlock = nullptr;
+	mVUcountCompile(mVU, AVX512Profile::Vu1CompileBlock);
+	mVUcountCompile(mVU, AVX512Profile::Vu1CompileBytes, static_cast<u64>(x86Ptr - thisPtr));
 	cold_region_scope.RegisterPerf();
 #ifndef mVUprofileProg
 	mVU.profiler.block = nullptr;

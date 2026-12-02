@@ -113,6 +113,15 @@ namespace AVX512Profile
 		VuMaddRetryAccSmall,
 		VuMaddRetryResult,
 		VuMaddScalarAcc,
+		// microVU compile activity, counted from C++ (not generated code)
+		Vu1CompileBlock,
+		Vu1CompileBytes, // main + cold region bytes emitted by mVUcompile
+		Vu1CreateProg,
+		Vu1CacheReset,
+		Vu1CacheResetCold, // subset of Vu1CacheReset where the cold region filled first
+		Vu1ResetMainKB, // main-region KB in use at each reset (sum)
+		Vu1SearchMiss, // quick-reference miss that walked the program list
+		Vu1SearchCompared, // programs compared during those walks
 		SoftCounterCount
 	};
 
