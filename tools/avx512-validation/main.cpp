@@ -1700,6 +1700,56 @@ int main()
 			(unsigned long long)checked);
 	}
 
+	// Branchless FCR31.C update (ADD-FPU-02): the emitted sequence against a scalar model, every
+	// condition, with random other FCR31 bits.
+	{
+		static u32 s_fcr31;
+		using CmpFn = u32 (*)(u32, u32, u32);
+		const JccComparisonType conds[] = {Jcc_Equal, Jcc_Less, Jcc_LessOrEqual};
+		CmpFn fns[3];
+		for (int ci = 0; ci < 3; ci++)
+		{
+			fns[ci] = reinterpret_cast<CmpFn>(xGetAlignedCallTarget());
+			saveABI();
+			xMOV(eax, edi);
+			xMOV(ecx, esi);
+			xMOV(ptr32[&s_fcr31], edx);
+			xCMP(eax, ecx);
+			xImpl_Set{conds[ci]}(cl);
+			xMOVZX(ecx, cl);
+			xSHL(ecx, 23);
+			xMOV(eax, ptr32[&s_fcr31]);
+			xAND(eax, ~0x00800000u);
+			xOR(eax, ecx);
+			xMOV(ptr32[&s_fcr31], eax);
+			restoreABI();
+			xMOV(eax, ptr32[&s_fcr31]);
+			xRET();
+		}
+		std::mt19937 crng(0xfc31);
+		u64 cmp_checked = 0;
+		for (unsigned i = 0; i < 2000000; i++)
+		{
+			u32 a = crng(), b = (crng() & 3) == 0 ? a : crng();
+			const u32 fcr = crng();
+			const s32 sa = static_cast<s32>(a), sb = static_cast<s32>(b);
+			const bool truth[3] = {a == b, sa < sb, sa <= sb};
+			for (int ci = 0; ci < 3; ci++)
+			{
+				const u32 want = (fcr & ~0x00800000u) | (truth[ci] ? 0x00800000u : 0);
+				const u32 got = fns[ci](a, b, fcr);
+				cmp_checked++;
+				if (got != want)
+				{
+					std::printf("FAIL FCR31 compare cond=%d a=%08x b=%08x fcr=%08x got=%08x want=%08x\n", ci, a, b, fcr, got, want);
+					return 1;
+				}
+			}
+		}
+		std::printf("PASS branchless FCR31.C update: %llu cases (EQ/LT/LE), other FCR31 bits preserved\n",
+			(unsigned long long)cmp_checked);
+	}
+
 	// The VU SRT reciprocal kernel (DIV with Fs = VF0.w, ERCPR, ERSQRT's second step) for every
 	// divisor mantissa at several exponents, against PS2Float 1.0 / b.
 	{
