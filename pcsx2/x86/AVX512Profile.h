@@ -104,6 +104,15 @@ namespace AVX512Profile
 		EeDivCacheMiss,
 		EeSqrtCacheHit,
 		EeSqrtCacheMiss,
+		// MADD register path E=255 retry outcomes (k-mask form), and single-lane MADDA/MSUBA.
+		VuMaddRetryDone,
+		VuMaddRetryNotBig,
+		VuMaddRetryBooth,
+		VuMaddRetryProduct,
+		VuMaddRetryAccBig,
+		VuMaddRetryAccSmall,
+		VuMaddRetryResult,
+		VuMaddScalarAcc,
 		SoftCounterCount
 	};
 

@@ -3694,10 +3694,17 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 	const bool flush_to_zero = vu_fpcr.GetFlushToZero();
 	const bool native_ps2_zero = flush_to_zero && vu_fpcr.GetDenormalsAreZero();
 	const bool switch_native_mxcsr = switch_mxcsr && native_ps2_zero;
+	// Single-lane forms with an Fd destination take the register path too (MUL's fast path already
+	// does): Fs, Ft and ACC are loaded with all lanes, the inactive ones are blended to 1.0, and the
+	// commit moves the active lane into lane 0 of the SS destination. They used to call the lane
+	// kernel every time (15% of Katamari's MADDs, 14% of VU1 time). Single-lane MADDA/MSUBA stay on
+	// the exact path: there the ACC operand is the destination register itself, already shuffled
+	// to the SS layout (the active component in lane 0). Needs proper testing.
 	const bool native_path_available = allow_fast_normal && use_vector_native_prepare &&
-	                                   (!switch_mxcsr || switch_native_mxcsr) && !_XYZW_SS && _X_Y_Z_W != 0;
+	                                   (!switch_mxcsr || switch_native_mxcsr) && _X_Y_Z_W != 0 &&
+	                                   !(_XYZW_SS && op.WritesAcc());
 
-	const bool emit_stackless_prefix = native_path_available && !needs_result_flags;
+	const bool emit_stackless_prefix = native_path_available && !needs_result_flags && !_XYZW_SS;
 	// Keep allocator-owned temporaries reserved for the shared fallback so a common-path
 	// success cannot skip spill/writeback code already reflected in regalloc state. AVX-512
 	// instead moves transient predicates into k registers and constants into XMM16+.
@@ -3714,6 +3721,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 	std::optional<xForwardJump32> stackless_common_finished;
 	std::optional<xForwardJump32> zero_product_common_finished;
 	std::optional<mVUColdSection> cold_tail; // opened after the first fast path's success
+	std::optional<xForwardJump32> retry_finished; // E=255 retry of the register path (cold)
 	xmm native_product, native_operand, native_work, native_invalid, native_power;
 	if (use_packed_native)
 	{
@@ -4200,7 +4208,12 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			const char* env = std::getenv("PCSX2_VU_SOFT_NO_KMASK");
 			return env && env[0] == '1';
 		}();
-		const bool use_k = x86Emitter::avx512.HasCore() && !AVX512Profile::Enabled() && !s_no_kmask;
+		const bool use_k = x86Emitter::avx512.HasCore() && !s_no_kmask;
+		// Single-lane MADDs mostly have an E=255 input, so they go straight to the E=255 retry below
+		// (which also handles unscaled lanes) instead of failing this attempt first.
+		std::optional<xForwardJump32> ss_direct;
+		if (use_k && _XYZW_SS)
+			ss_direct.emplace();
 		xMOVAPS(native_product, source);
 		mVUemitUpperInlinePrepareOperand(native_operand, operand, variant);
 		if (_X_Y_Z_W != 0xf)
@@ -4583,8 +4596,263 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		else
 			cold_tail.emplace(mVU);
 
+		// E=255 retry (cold, AVX-512 form only): a product that failed only because Fs, Ft or ACC has
+		// E=255 (ordinary finite values on the PS2, Inf/NaN to the host) is recomputed one binade
+		// lower: an E=255 input is scaled by 2^-1 through its exponent field before the multiply (as
+		// the MUL fast path does), otherwise the product is scaled after it, and the ACC of those
+		// lanes is scaled too. Booth correction and the truncating PS2 add depend only on mantissas
+		// and exponent differences, so the scaled sum is the PS2 sum times 2^-1 exactly whenever no
+		// value leaves the normal range; anything that would (an ACC or product with E=1, a scaled
+		// result with E=0, a product beyond E=255) still takes the exact path. Mostly single-lane
+		// MADDs. k1 = product zero, k7 = scaled lanes, k2 = Fs scaled, k3 = Ft scaled, k5 = product
+		// scaled after the multiply. Needs proper testing in games (harness: inline_tests fast vs exact).
+		std::deque<std::pair<xForwardJump32, AVX512Profile::SoftCounter>> retry_failed;
+		const auto retry_fail = [&retry_failed](JccComparisonType cc, AVX512Profile::SoftCounter reason) {
+			retry_failed.emplace_back(std::piecewise_construct, std::forward_as_tuple(cc), std::forward_as_tuple(reason));
+		};
+		if (use_k)
+		{
+			constexpr int retry_rebias = register_cancellation; // unused by the k-mask form
+			constexpr int retry_after_mul = register_acc_zero; // likewise
+			register_product_failed.SetTarget();
+			register_acc_input_failed.SetTarget();
+			if (ss_direct.has_value())
+				ss_direct->SetTarget();
+			if (register_corrected_product_failed.has_value())
+			{
+				register_corrected_product_failed->SetTarget();
+				register_corrected_product_failed.reset();
+			}
+			xMOVAPS(native_product, source);
+			mVUemitUpperInlinePrepareOperand(native_operand, operand, variant);
+			if (_X_Y_Z_W != 0xf)
+			{
+				xBLEND.PS(native_product, ptr128[s_vu_soft_float_one], (~s_vu_soft_lane_mask[_X_Y_Z_W]) & 0xf);
+				xBLEND.PS(native_operand, ptr128[s_vu_soft_float_one], (~s_vu_soft_lane_mask[_X_Y_Z_W]) & 0xf);
+			}
+			xPAND(native_power, native_product, ptr128[s_vu_soft_abs]);
+			xPAND(native_work, native_operand, ptr128[s_vu_soft_abs]);
+			xVPCMPD(k2, native_power, ptr128[s_vu_soft_max_finite], 6); // Fs E=255
+			xVPCMPD(k3, native_work, ptr128[s_vu_soft_max_finite], 6); // Ft E=255
+			xPMIN.UD(native_invalid, native_power, native_work);
+			xVPCMPD(k1, native_invalid, ptr128[s_vu_soft_hidden_bit], 1); // product zero
+			xKANDNW(k2, k1, k2);
+			xKANDNW(k3, k1, k3);
+			xKORW(k7, k2, k3);
+			// ACC E=255 with ordinary inputs: scale the product after the multiply instead.
+			xMOVAPS(native_invalid, accumulator);
+			xPAND(native_invalid, ptr128[s_vu_soft_abs]);
+			xVPCMPD(k5, native_invalid, ptr128[s_vu_soft_max_finite], 6); // ACC E=255
+			xKANDNW(k5, k1, k5);
+			xKANDNW(k5, k7, k5);
+			xKORW(k7, k7, k5); // scaled lanes (none: an ordinary attempt, as for direct single-lane entries)
+			xVPTERNLOGD(native_invalid, native_invalid, native_invalid, 0xff, k5, true);
+			xMOVAPS(ptr128[rsp + retry_after_mul], native_invalid);
+			xVPTERNLOGD(native_invalid, native_invalid, native_invalid, 0xff, k2, true);
+			xPAND(native_invalid, ptr128[s_vu_soft_hidden_bit]);
+			xPSUB.D(native_product, native_invalid);
+			xVPTERNLOGD(native_work, native_work, native_work, 0xff, k3, true);
+			xPAND(native_work, ptr128[s_vu_soft_hidden_bit]);
+			xPSUB.D(native_operand, native_work);
+			xVPTERNLOGD(native_invalid, native_invalid, native_invalid, 0xff, k7, true);
+			xPAND(native_invalid, ptr128[s_vu_soft_hidden_bit]);
+			xMOVAPS(ptr128[rsp + retry_rebias], native_invalid);
+			// Booth correction of the scaled inputs, through the packed kernel (k registers do not
+			// survive the call; k1 and the after-multiply lanes come back from the stack).
+			xVPTESTMD(k4, native_operand, ptr128[s_vu_soft_low_16]);
+			xPMUL.LD(native_work, native_product, native_operand);
+			xPAND(native_work, ptr128[s_vu_soft_mantissa]);
+			xVPCMPD(k6, native_work, ptr128[s_vu_soft_borrow_limit], 2, k4);
+			xKANDNW(k6, k1, k6);
+			xKORTESTW(k6, k6);
+			xForwardJNZ32 retry_booth;
+			xMUL.PS(native_product, native_operand);
+			std::optional<mVUColdSection> retry_booth_section(std::in_place, mVU); // nested: stays inline
+			retry_booth.SetTarget();
+			xKMOVW(eax, k6);
+			// Every Booth lane with a zero Fs mantissa (E=255 Fs here is mostly +-2^128): the
+			// correction is the first-one table entry of Ft's low half, no kernel call.
+			xVPTESTMD(k4, native_product, ptr128[s_vu_soft_mantissa]);
+			xKTESTW(k4, k6);
+			xForwardJNZ32 retry_booth_regular;
+			xPXOR(native_work, native_work);
+			for (int lane = 0; lane < 4; lane++)
+			{
+				if (!(s_vu_soft_lane_mask[_X_Y_Z_W] & (1u << lane)))
+					continue;
+				xTEST(eax, 1u << lane);
+				xForwardJZ8 retry_table_lane_ready;
+				xPEXTR.D(ecx, native_operand, lane);
+				xAND(ecx, 0xffff);
+				xMOVZX(ecx, ptr8[mVUemitTableAddress(MicroVUSoftFloatTables::first_one_correction_lookup, rcx, 1)]);
+				xPINSR.D(native_work, ecx, lane);
+				retry_table_lane_ready.SetTarget();
+			}
+			xMUL.PS(native_product, native_operand);
+			xPAND(native_power, native_product, ptr128[s_vu_soft_abs]);
+			xVPCMPD(k6, native_power, ptr128[s_vu_soft_max_safe], 6);
+			xKANDNW(k6, k1, k6);
+			xKORTESTW(k6, k6);
+			retry_fail(Jcc_NotZero, AVX512Profile::VuMaddRetryProduct);
+			xPSUB.D(native_product, native_work);
+			xForwardJump32 retry_table_done;
+			retry_booth_regular.SetTarget();
+			xMOV(ptr32[rsp + register_booth_lane_mask], eax);
+			xMOVAPS(ptr128[rsp + register_source], native_product);
+			xMOVAPS(ptr128[rsp + register_operand], native_operand);
+			xVPTERNLOGD(native_work, native_work, native_work, 0xff, k1, true);
+			xMOVAPS(ptr128[rsp + register_input_zero], native_work);
+			xLEA(rax, ptr[rsp + register_source]);
+			xLEA(rdx, ptr[rsp + register_operand]);
+			xLEA(rcx, ptr[rsp + register_booth_correction]);
+			xMOV(r10d, ptr32[rsp + register_booth_lane_mask]);
+			mVUemitSoftProfileCount(AVX512Profile::VuMaddRetryBooth);
+			xCALL(mVU.softMulBoothPacked);
+			xMOVAPS(native_work, ptr128[rsp + register_input_zero]);
+			xVPMOVD2M(k1, native_work);
+			xMOVAPS(native_operand, ptr128[rsp + register_operand]);
+			xMOVAPS(native_product, ptr128[rsp + register_source]);
+			xMUL.PS(native_product, native_operand);
+			// A host product saturated to FLT_MAX must fail before the correction moves it below the
+			// limit (the register path's Booth edge does the same).
+			xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
+			xVPCMPD(k6, native_work, ptr128[s_vu_soft_max_safe], 6);
+			xKANDNW(k6, k1, k6);
+			xKORTESTW(k6, k6);
+			retry_fail(Jcc_NotZero, AVX512Profile::VuMaddRetryProduct);
+			xMOV(eax, ptr32[rsp + register_booth_lane_mask]);
+			xSHL(eax, 4);
+			xMOVAPS(native_work, ptr128[mVUemitTableAddress(s_vu_soft_x86_lane_masks.data(), rax, 1)]);
+			xPAND(native_work, ptr128[rsp + register_booth_correction]);
+			xPSUB.D(native_product, native_work);
+			retry_table_done.SetTarget();
+			retry_booth_section.reset();
+			xMOVAPS(native_work, ptr128[rsp + retry_after_mul]);
+			xVPMOVD2M(k5, native_work);
+			xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
+			xPSUB.D(native_work, ptr128[s_vu_soft_hidden_bit]);
+			xPXOR(native_work, ptr128[s_vu_soft_sign]);
+			xVPCMPD(k6, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
+			xKANDNW(k6, k1, k6);
+			xKORTESTW(k6, k6);
+			retry_fail(Jcc_NotZero, AVX512Profile::VuMaddRetryProduct);
+			// Scale the products of the ACC-only lanes; they must stay normal (E >= 2).
+			xVPTERNLOGD(native_power, native_power, native_power, 0xff, k5, true);
+			xPAND(native_power, ptr128[s_vu_soft_hidden_bit]);
+			xPSUB.D(native_product, native_power);
+			xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
+			xVPCMPD(k6, native_work, ptr128[s_vu_soft_hidden_bit], 1, k5);
+			xKORTESTW(k6, k6);
+			retry_fail(Jcc_NotZero, AVX512Profile::VuMaddRetryProduct);
+			// The multiply-stage Z/S does not depend on the scaling.
+			if (needs_status_flags)
+			{
+				xMOVMSKPS(eax, native_product);
+				xAND(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
+				xXOR(r9d, r9d);
+				xTEST(eax, eax);
+				xSETNZ(r9b);
+				xSHL(r9d, 1);
+				xKORTESTW(k1, k1);
+				xSETNZ(al);
+				xMOVZX(eax, al);
+				xOR(r9d, eax);
+			}
+			if (op.IsKind(VuUpperFmacSoftKind::Msub))
+				xPXOR(native_product, ptr128[s_vu_soft_sign]);
+
+			xMOVAPS(native_operand, accumulator);
+			if (_X_Y_Z_W != 0xf)
+				xBLEND.PS(native_operand, ptr128[s_vu_soft_float_one], (~s_vu_soft_lane_mask[_X_Y_Z_W]) & 0xf);
+			xMOVAPS(native_power, ptr128[rsp + retry_rebias]);
+			xVPTESTMD(k7, native_power, native_power); // the rebias lanes hold the hidden bit, not the sign
+			xPAND(native_work, native_operand, ptr128[s_vu_soft_abs]);
+			// An E=255 ACC is fine in scaled lanes and in product-zero lanes (the result is the ACC).
+			xVPCMPD(k6, native_work, ptr128[s_vu_soft_max_finite], 6);
+			xKANDNW(k6, k7, k6);
+			xKANDNW(k6, k1, k6);
+			xKORTESTW(k6, k6);
+			retry_fail(Jcc_NotZero, AVX512Profile::VuMaddRetryAccBig);
+			xVPCMPD(k3, native_work, ptr128[s_vu_soft_hidden_bit], 1); // ACC zero
+			xKANDW(k4, k3, k1);
+			// Scale the nonzero ACC of the scaled lanes too; it must stay normal (E >= 2).
+			xKANDNW(k5, k3, k7);
+			xVPTERNLOGD(native_power, native_power, native_power, 0xff, k5, true);
+			xPAND(native_power, ptr128[s_vu_soft_hidden_bit]);
+			xPSUB.D(native_invalid, native_work, native_power);
+			xVPCMPD(k6, native_invalid, ptr128[s_vu_soft_hidden_bit], 1, k5);
+			xKORTESTW(k6, k6);
+			retry_fail(Jcc_NotZero, AVX512Profile::VuMaddRetryAccSmall);
+			xPSUB.D(native_operand, native_power);
+
+			// The same truncating add as the k-mask register path above.
+			xPSRL.D(native_work, native_operand, 23);
+			xPAND(native_work, ptr128[s_vu_soft_exp_mask]);
+			xPSRL.D(native_power, native_product, 23);
+			xPAND(native_power, ptr128[s_vu_soft_exp_mask]);
+			xPSUB.D(native_work, native_power);
+			xPABS.D(native_invalid, native_work);
+			xPCMP.GTD(native_power, native_invalid, ptr128[s_vu_soft_exp_24]);
+			xPBLEND.VB(native_invalid, native_invalid, ptr128[s_vu_soft_exp_33], native_power);
+			xPSUB.D(native_invalid, ptr128[s_vu_soft_one]);
+			xPMAX.SD(native_invalid, ptr128[s_vu_soft_zero]);
+			xVPCMPD(k2, native_work, ptr128[s_vu_soft_zero], 6);
+			xVPBLENDMD(native_work, native_operand, native_product, k2);
+			xVPBLENDMD(native_product, native_product, native_operand, k2);
+			xVPSRLVD(native_work, native_work, native_invalid);
+			xVPSLLVD(native_invalid, native_work, native_invalid);
+			xPXOR(native_power, native_invalid, ptr128[s_vu_soft_sign]);
+			xVPCMPD(k5, native_power, native_product, 0); // exact cancellation
+			xKANDNW(k5, k1, k5); // product-zero lanes take the ACC as it is (it may be E=255 here)
+			xADD.PS(native_product, native_invalid);
+			xVPBLENDMD(native_product, native_product, native_operand, k1);
+			xKORTESTW(k4, k4);
+			xForwardJZ32 retry_no_both_zero;
+			xMOVAPS(native_invalid, source);
+			xMOVAPS(native_work, operand);
+			if (variant != 0)
+				xPSHUF.D(native_work, native_work, variant >= 3 ? (variant - 3) * 0x55 : 0);
+			xPXOR(native_invalid, native_work);
+			if (op.IsKind(VuUpperFmacSoftKind::Msub))
+				xPXOR(native_invalid, ptr128[s_vu_soft_sign]);
+			xPAND(native_invalid, native_operand);
+			xPAND(native_invalid, ptr128[s_vu_soft_sign]);
+			xVPBLENDMD(native_product, native_product, native_invalid, k4);
+			retry_no_both_zero.SetTarget();
+			xKANDNW(k5, k4, k5);
+			xVPTERNLOGD(native_product, native_product, native_product, 0x00, k5);
+			xKORW(k4, k4, k5);
+			// Range of the scaled result; product-zero lanes hold the ACC itself and always pass.
+			xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
+			xPSUB.D(native_work, ptr128[s_vu_soft_hidden_bit]);
+			xPXOR(native_work, ptr128[s_vu_soft_sign]);
+			xVPCMPD(k2, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
+			xKANDNW(k2, k4, k2);
+			xKANDNW(k2, k1, k2);
+			xKORTESTW(k2, k2);
+			retry_fail(Jcc_NotZero, AVX512Profile::VuMaddRetryResult);
+			// Undo the scaling on the nonzero results (product-zero lanes were never scaled).
+			xVPTERNLOGD(native_power, native_power, native_power, 0xff, k4, true);
+			xPANDN(native_power, native_power, ptr128[rsp + retry_rebias]);
+			xPADD.D(native_product, native_power);
+			mVUemitUpperInlineCommitResult(mVU, destination, native_product);
+			if (op.WritesAcc())
+				xAND(ptr32[&mVU.regs().accflag], ~static_cast<u32>(_X_Y_Z_W));
+			if (mFLAG.doFlag || needs_status_flags)
+			{
+				xMOVMSKPS(eax, native_product);
+				xKMOVW(edx, k4);
+				mVUemitSoftFastFlagWriteback(mVU, op, true, false, r9d);
+			}
+			if (switch_native_mxcsr)
+				xLDMXCSR(ptr32[mVU.index == 0 ? &EmuConfig.Cpu.VU0FPCR.bitmask : &EmuConfig.Cpu.VU1FPCR.bitmask]);
+			mVUemitUpperSoftStackFree(register_stack_size);
+			mVUemitSoftProfileCount(AVX512Profile::VuMaddRetryDone);
+			retry_finished.emplace();
+		}
+
 		std::optional<xForwardJump32> product_histogram_join;
-		if (AVX512Profile::Enabled())
+		if (AVX512Profile::Enabled() && !use_k)
 		{
 			register_product_failed.SetTarget();
 			mVUemitSoftProfileCount(AVX512Profile::VuMaddFailProduct);
@@ -4595,10 +4863,13 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			mVUSoftFailureJoin failures;
 			failures.Bind(register_acc_overflow_failed, AVX512Profile::VuMaddFailAccOverflow);
 			failures.Bind(register_input_failed, AVX512Profile::VuMaddFailInput);
-			if (!AVX512Profile::Enabled())
+			if (!AVX512Profile::Enabled() && !use_k)
 				failures.Bind(register_product_failed, AVX512Profile::VuMaddFailProduct);
+			for (auto& [edge, reason] : retry_failed)
+				failures.Bind(edge, reason);
 			failures.Bind(register_corrected_product_failed, AVX512Profile::VuMaddFailCorrected);
-			failures.Bind(register_acc_input_failed, AVX512Profile::VuMaddFailAccInput);
+			if (!use_k)
+				failures.Bind(register_acc_input_failed, AVX512Profile::VuMaddFailAccInput);
 			failures.Bind(register_result_failed, AVX512Profile::VuMaddFailResult);
 		}
 		if (product_histogram_join.has_value())
@@ -4640,6 +4911,8 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			register_common_finished->SetTarget();
 		if (compact_common_finished.has_value())
 			compact_common_finished->SetTarget();
+		if (retry_finished.has_value())
+			retry_finished->SetTarget();
 		cold_tail.reset(); // back on the hot path right after the first fast path's success
 		if (stackless_common_finished.has_value())
 			stackless_common_finished->SetTarget();
@@ -4669,6 +4942,8 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 	}
 	if (op.WritesAcc())
 		xMOV(resultPtr(offsetof(VuSoftFmacJitResult, acc_overflow_mask)), 0);
+	if (op.WritesAcc() && _XYZW_SS)
+		mVUemitSoftProfileCount(AVX512Profile::VuMaddScalarAcc);
 	xMOVAPS(ptr128[rsp + source_values], source);
 	if (op.WritesAcc() && _XYZW_SS)
 	{
@@ -4868,6 +5143,8 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		register_common_finished->SetTarget();
 	if (compact_common_finished.has_value())
 		compact_common_finished->SetTarget();
+	if (retry_finished.has_value())
+		retry_finished->SetTarget();
 	cold_tail.reset();
 	mVU.regAlloc->clearNeeded(destination);
 	if (destination.Id != accumulator.Id)
