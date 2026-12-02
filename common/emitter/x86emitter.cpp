@@ -842,12 +842,12 @@ const xRegister32
 			(~reg.GetId() & 0x10) | 0x01;
 	}
 
-	static void EmitEVEXMovePrefix(u8 p0, u8 opcode)
+	static void EmitEVEXMovePrefix(u8 p0, u8 opcode, u8 vl = 0)
 	{
 		xWrite8(0x62);
 		xWrite8(p0);
 		xWrite8(0x7d);
-		xWrite8(0x08);
+		xWrite8(0x08 | (vl << 5));
 		xWrite8(opcode);
 	}
 
@@ -874,6 +874,13 @@ const xRegister32
 		pxAssert(src.GetId() >= 0 && src.GetId() < static_cast<int>(iREGCNT_XMM_EVEX));
 		EmitEVEXMovePrefix(GetEVEXMoveP0(src, dst), 0x7f);
 		EmitSibMagicEVEX(src.GetId() & 7, dst, 16);
+	}
+
+	void xVMOVDQA32Z(const xRegisterSSE& dst, const xIndirectVoid& src)
+	{
+		pxAssert(dst.GetId() >= 0 && dst.GetId() < static_cast<int>(iREGCNT_XMM_EVEX));
+		EmitEVEXMovePrefix(GetEVEXMoveP0(dst, src), 0x6f, 2);
+		EmitSibMagicEVEX(dst.GetId() & 7, src, 64);
 	}
 
 	// VPTERNLOGD xmm, xmm, m128, imm8 (EVEX.128.66.0F3A.W0 25). Memory form of the register one in simd.cpp.

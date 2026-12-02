@@ -324,7 +324,7 @@ namespace x86Emitter
 		{SIMDInstructionInfo(0xf3).p66().i(), SIMDInstructionInfo(0x73, 6).p66().i()}, // Q
 	};
 
-	// vl: 0 = 128-bit, 1 = 256-bit (the register ids name the YMM with the same number).
+	// vl: 0 = 128-bit, 1 = 256-bit, 2 = 512-bit (using the same register IDs).
 	// evex_b on these register forms selects static rounding: vl then holds the rounding mode.
 	static void EmitEVEX128(SIMDInstructionInfo info, const xRegisterSSE& dst, const xRegisterSSE& src1,
 		const xRegisterSSE& src2, const xRegisterK& mask, bool zeroing, u8 vl = 0, bool evex_b = false)
@@ -733,6 +733,26 @@ namespace x86Emitter
 		xWrite8(0xc0 | ((dst.GetId() & 7) << 3) | src.GetId());
 	}
 
+	void xKMOVQ(const xRegisterK& dst, const xRegister64& src)
+	{
+		pxAssert(dst.GetId() < 8);
+		xWrite8(0xc4);
+		xWrite8(src.IsExtended() ? 0xc1 : 0xe1);
+		xWrite8(0xfb);
+		xWrite8(0x92);
+		xWrite8(0xc0 | (dst.GetId() << 3) | (src.GetId() & 7));
+	}
+
+	void xKMOVQ(const xRegister64& dst, const xRegisterK& src)
+	{
+		pxAssert(src.GetId() < 8);
+		xWrite8(0xc4);
+		xWrite8(dst.IsExtended() ? 0x61 : 0xe1);
+		xWrite8(0xfb);
+		xWrite8(0x93);
+		xWrite8(0xc0 | ((dst.GetId() & 7) << 3) | src.GetId());
+	}
+
 	static void EmitKBinaryW(u8 opcode, const xRegisterK& dst, const xRegisterK& src1,
 		const xRegisterK& src2)
 	{
@@ -791,6 +811,53 @@ namespace x86Emitter
 		EmitEVEX128(SIMDInstructionInfo(0xfe).p66().i(), dst, src1, src2, k0, false);
 	}
 
+	void xVPSLLVDZ(const xRegisterSSE& dst, const xRegisterSSE& src, const xRegisterSSE& counts)
+	{
+		EmitEVEX128(SIMDInstructionInfo(0x47).p66().m0f38().i(), dst, src, counts, k0, false, 2);
+	}
+
+	void xVPSRLVDZ(const xRegisterSSE& dst, const xRegisterSSE& src, const xRegisterSSE& counts)
+	{
+		EmitEVEX128(SIMDInstructionInfo(0x45).p66().m0f38().i(), dst, src, counts, k0, false, 2);
+	}
+
+	void xVPERMDZ(const xRegisterSSE& dst, const xRegisterSSE& indices, const xRegisterSSE& table)
+	{
+		EmitEVEX128(SIMDInstructionInfo(0x36).p66().m0f38().i(), dst, indices, table, k0, false, 2);
+	}
+
+	void xVPADDDZ(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2)
+	{
+		EmitEVEX128(SIMDInstructionInfo(0xfe).p66().i(), dst, src1, src2, k0, false, 2);
+	}
+
+	void xVPXORDZ(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2)
+	{
+		EmitEVEX128(SIMDInstructionInfo(0xef).p66().i(), dst, src1, src2, k0, false, 2);
+	}
+
+	void xVSHUFI32X4Z(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2, u8 imm8)
+	{
+		EmitEVEX128(SIMDInstructionInfo(0x43).p66().m0f3a().i(), dst, src1, src2, k0, false, 2);
+		xWrite8(imm8);
+	}
+
+	void xVEXTRACTI32X4Z(const xRegisterSSE& dst, const xRegisterSSE& src, u8 lane)
+	{
+		EmitEVEX128(SIMDInstructionInfo(0x39).p66().m0f3a().i(), src, xmm0, dst, k0, false, 2);
+		xWrite8(lane);
+	}
+
+	void xVPMOVZXDQY(const xRegisterSSE& dst, const xRegisterSSE& src)
+	{
+		EmitEVEX128(SIMDInstructionInfo(0x35).p66().m0f38().i(), dst, xmm0, src, k0, false, 1);
+	}
+
+	void xVPMULUDQY(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2)
+	{
+		EmitEVEX128(SIMDInstructionInfo(0xf4).p66().i().w(), dst, src1, src2, k0, false, 1);
+	}
+
 	// VADDSS dst, src1, src2 {rz-sae}: round toward zero regardless of MXCSR.RC, no FP exception
 	// flags. MXCSR.FTZ/DAZ still apply.
 	void xVADDSS_RZ(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2)
@@ -798,7 +865,8 @@ namespace x86Emitter
 		EmitEVEX128(SIMDInstructionInfo(0x58).pf3(), dst, src1, src2, k0, false, 3, true);
 	}
 
-	static void EmitEVEXShiftDImm(const xRegisterSSE& dst, const xRegisterSSE& src, u8 imm8, u8 extension, bool w = false)
+	static void EmitEVEXShiftImm(const xRegisterSSE& dst, const xRegisterSSE& src, u8 imm8, u8 extension,
+		bool w = false, u8 vl = 0, u8 opcode = 0x72)
 	{
 		pxAssert(dst.GetOperandSize() == 16 && src.GetOperandSize() == 16);
 		pxAssert(dst.GetId() >= 0 && dst.GetId() < static_cast<int>(iREGCNT_XMM_EVEX));
@@ -810,30 +878,40 @@ namespace x86Emitter
 			((~src.GetId() & 0x08) << 2) |
 			0x01;
 		const u8 p1 = (w ? 0x80 : 0) | ((~dst.GetId() & 0x0f) << 3) | 0x05;
-		const u8 p2 = ((~dst.GetId() & 0x10) >> 1);
+		const u8 p2 = (vl << 5) | ((~dst.GetId() & 0x10) >> 1);
 
 		xWrite8(0x62);
 		xWrite8(p0);
 		xWrite8(p1);
 		xWrite8(p2);
-		xWrite8(0x72);
+		xWrite8(opcode);
 		xWrite8(0xc0 | (extension << 3) | (src.GetId() & 7));
 		xWrite8(imm8);
 	}
 
 	void xVPSLLDImm(const xRegisterSSE& dst, const xRegisterSSE& src, u8 imm8)
 	{
-		EmitEVEXShiftDImm(dst, src, imm8, 6);
+		EmitEVEXShiftImm(dst, src, imm8, 6);
+	}
+
+	void xVPSRLDImm(const xRegisterSSE& dst, const xRegisterSSE& src, u8 imm8)
+	{
+		EmitEVEXShiftImm(dst, src, imm8, 2);
+	}
+
+	void xVPSRLQImmY(const xRegisterSSE& dst, const xRegisterSSE& src, u8 imm8)
+	{
+		EmitEVEXShiftImm(dst, src, imm8, 2, true, 1, 0x73);
 	}
 
 	void xVPSRADImm(const xRegisterSSE& dst, const xRegisterSSE& src, u8 imm8)
 	{
-		EmitEVEXShiftDImm(dst, src, imm8, 4);
+		EmitEVEXShiftImm(dst, src, imm8, 4);
 	}
 
 	void xVPSRAQImm(const xRegisterSSE& dst, const xRegisterSSE& src, u8 imm8)
 	{
-		EmitEVEXShiftDImm(dst, src, imm8, 4, true);
+		EmitEVEXShiftImm(dst, src, imm8, 4, true);
 	}
 
 	void xVPSRAVD(const xRegisterSSE& dst, const xRegisterSSE& src, const xRegisterSSE& counts)

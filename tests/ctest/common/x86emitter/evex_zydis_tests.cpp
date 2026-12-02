@@ -68,7 +68,7 @@ namespace
 
 	ZydisRegister Vec(int id, int bits)
 	{
-		const ZydisRegister base = bits == 256 ? ZYDIS_REGISTER_YMM0 : ZYDIS_REGISTER_XMM0;
+		const ZydisRegister base = bits == 512 ? ZYDIS_REGISTER_ZMM0 : (bits == 256 ? ZYDIS_REGISTER_YMM0 : ZYDIS_REGISTER_XMM0);
 		return static_cast<ZydisRegister>(base + id);
 	}
 
@@ -89,6 +89,7 @@ namespace
 		std::function<void(int, int, int)> emit;
 		int dst_bits, src1_bits, src2_bits;
 		int regs = 32; // VEX-only helpers (AVX2 forms) can only take XMM0-15
+		ZydisMnemonic mnemonic = ZYDIS_MNEMONIC_INVALID;
 	};
 } // namespace
 
@@ -112,6 +113,13 @@ TEST(EVEXZydis, ThreeRegisterFormsAllRegisterIds)
 		{"VPSUBDY", [](int d, int a, int b) { xVPSUBDY(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 256, 256, 256},
 		{"VPADDQY", [](int d, int a, int b) { xVPADDQY(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 256, 256, 256},
 		{"VPSUBQY", [](int d, int a, int b) { xVPSUBQY(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 256, 256, 256},
+		{"VPSLLVDZ", [](int d, int a, int b) { xVPSLLVDZ(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 512, 512, 512, 32, ZYDIS_MNEMONIC_VPSLLVD},
+		{"VPSRLVDZ", [](int d, int a, int b) { xVPSRLVDZ(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 512, 512, 512, 32, ZYDIS_MNEMONIC_VPSRLVD},
+		{"VPERMDZ", [](int d, int a, int b) { xVPERMDZ(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 512, 512, 512, 32, ZYDIS_MNEMONIC_VPERMD},
+		{"VPADDDZ", [](int d, int a, int b) { xVPADDDZ(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 512, 512, 512, 32, ZYDIS_MNEMONIC_VPADDD},
+		{"VPXORDZ", [](int d, int a, int b) { xVPXORDZ(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 512, 512, 512, 32, ZYDIS_MNEMONIC_VPXORD},
+		{"VSHUFI32X4Z", [](int d, int a, int b) { xVSHUFI32X4Z(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b), 0x55); }, 512, 512, 512, 32, ZYDIS_MNEMONIC_VSHUFI32X4},
+		{"VPMULUDQY", [](int d, int a, int b) { xVPMULUDQY(xRegisterSSE(d), xRegisterSSE(a), xRegisterSSE(b)); }, 256, 256, 256, 32, ZYDIS_MNEMONIC_VPMULUDQ},
 	};
 	for (const ThreeReg& form : forms)
 	{
@@ -130,13 +138,56 @@ TEST(EVEXZydis, ThreeRegisterFormsAllRegisterIds)
 					const auto r0 = RegIs(dec, 0, Vec(d, form.dst_bits));
 					const auto r1 = RegIs(dec, 1, Vec(a, form.src1_bits));
 					const auto r2 = RegIs(dec, 2, Vec(b, form.src2_bits));
-					if (dec.insn.length != dec.emitted || !r0 || !r1 || !r2)
+				const bool mnemonic_matches = form.mnemonic == ZYDIS_MNEMONIC_INVALID || dec.insn.mnemonic == form.mnemonic;
+				if (dec.insn.length != dec.emitted || !mnemonic_matches || !r0 || !r1 || !r2)
 					{
 						ADD_FAILURE() << form.name << " d=" << d << " a=" << a << " b=" << b << " length " << int(dec.insn.length)
 						              << "/" << dec.emitted << " " << r0.message() << " " << r1.message() << " " << r2.message();
 						failures++;
 					}
 				}
+	}
+}
+
+TEST(EVEXZydis, BoothMixedWidthAndMaskForms)
+{
+	const auto check = [](const std::function<void()>& emit, ZydisMnemonic mnemonic,
+						   ZydisRegister dst, ZydisRegister src) {
+		Decoded dec;
+		ASSERT_TRUE(Decode(emit, dec)) << EmittedHex();
+		EXPECT_EQ(dec.insn.mnemonic, mnemonic);
+		EXPECT_EQ(dec.insn.length, dec.emitted);
+		EXPECT_TRUE(RegIs(dec, 0, dst));
+		EXPECT_TRUE(RegIs(dec, 1, src));
+	};
+	for (int d = 0; d < 32; d++)
+		{
+		for (int s = 0; s < 32; s++)
+		{
+			const xRegisterSSE dst(d), src(s);
+			check([&] { xVEXTRACTI32X4Z(dst, src, 3); }, ZYDIS_MNEMONIC_VEXTRACTI32X4, Vec(d, 128), Vec(s, 512));
+			check([&] { xVPMOVZXDQY(dst, src); }, ZYDIS_MNEMONIC_VPMOVZXDQ, Vec(d, 256), Vec(s, 128));
+			check([&] { xVPSRLQImmY(dst, src, 24); }, ZYDIS_MNEMONIC_VPSRLQ, Vec(d, 256), Vec(s, 256));
+			check([&] { xVPSRLDImm(dst, src, 15); }, ZYDIS_MNEMONIC_VPSRLD, Vec(d, 128), Vec(s, 128));
+		}
+	}
+	for (int r = 0; r < 16; r++)
+	{
+		const xRegister64 reg(r);
+		const auto gpr = static_cast<ZydisRegister>(ZYDIS_REGISTER_RAX + r);
+		check([&] { xKMOVQ(k1, reg); }, ZYDIS_MNEMONIC_KMOVQ, ZYDIS_REGISTER_K1, gpr);
+		check([&] { xKMOVQ(reg, k1); }, ZYDIS_MNEMONIC_KMOVQ, gpr, ZYDIS_REGISTER_K1);
+	}
+	for (s32 disp : {-8192, -64, 0, 64, 8128, 8192, 13})
+	{
+		Decoded dec;
+		ASSERT_TRUE(Decode([&] { xVMOVDQA32Z(xmm29, ptr[r13 + disp]); }, dec));
+		EXPECT_EQ(dec.insn.length, dec.emitted);
+		EXPECT_TRUE(RegIs(dec, 0, ZYDIS_REGISTER_ZMM29));
+		ASSERT_EQ(dec.ops[1]->type, ZYDIS_OPERAND_TYPE_MEMORY);
+		EXPECT_EQ(dec.ops[1]->size, 512);
+		EXPECT_EQ(dec.ops[1]->mem.base, ZYDIS_REGISTER_R13);
+		EXPECT_EQ(dec.ops[1]->mem.disp.value, disp);
 	}
 }
 
@@ -225,6 +276,7 @@ TEST(EVEXZydis, MemoryForms)
 			check("VPCMPD rip", [&] { xVPCMPD(k1, xRegisterSSE(reg), ptr128[(void*)target], 6); }, 2);
 			check("VPTESTMD rip", [&] { xVPTESTMD(k3, xRegisterSSE(reg), ptr128[(void*)target]); }, 2);
 			check("VMOVDQA32 rip", [&] { xVMOVDQA32(xRegisterSSE(reg), ptr128[(void*)target]); }, 1);
+			check("VMOVDQA32Z rip", [&] { xVMOVDQA32Z(xRegisterSSE(reg), ptr[(void*)target]); }, 1);
 			check("VPTERNLOGDY rip", [&] { xVPTERNLOGDY(xRegisterSSE(reg), xRegisterSSE(reg ^ 1), ptr[(void*)target], 0xf8); }, 2);
 		}
 }

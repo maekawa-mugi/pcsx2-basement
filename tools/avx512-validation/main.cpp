@@ -1600,6 +1600,31 @@ int main()
 		}
 	}
 	std::puts("PASS Booth/MADD/MSUB: 100000 vectors, all masks, miss/hit and fallback");
+	{
+		microVU direct_vu{};
+		mVUGenerateSoftMulBoothDirectKernel(direct_vu);
+		const Packed direct_booth = packedWrapper(direct_vu.softMulBoothPacked, true);
+		// Exhaust every Booth recoding pattern for each source class, including
+		// the first-one table and mantissas close to the bit-15 borrow boundary.
+		alignas(16) const u32 a[4] = {0x3f800000, 0x3f800001, 0x3f807fff, 0x3fffffff};
+		alignas(16) const u32 c[4] = {};
+		for (u32 low = 0; low <= 0xffff; low++)
+		{
+			alignas(16) const u32 b[4] = {0x3fff0000 | low, 0x3f800000 | low, 0x3fc00000 | low, 0x3fff0000 | low};
+			alignas(16) u32 expected[4], actual[4];
+			for (const u32 mask : {15u, low & 15})
+			{
+				baseline.booth(a, b, c, expected, mask, 0);
+				direct_booth(a, b, c, actual, mask, 0);
+				if (std::memcmp(expected, actual, sizeof(expected)))
+				{
+					std::printf("FAIL direct Booth low=%04x mask=%x\n", low, mask);
+					return 1;
+				}
+			}
+		}
+		std::puts("PASS direct Booth: 65536 low halves, four mantissa classes, full and partial masks");
+	}
 	// EE FPU MUL inline fast path (fpuEmitSoftMulFast) with the kernel as its slow path, against
 	// PS2Float (bits and O/U flags) and the kernel alone. Exponents are biased toward the fast-path
 	// boundaries (product exponent 0..255 and beyond) and mantissas toward powers of two and the

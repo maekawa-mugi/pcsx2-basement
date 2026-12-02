@@ -43,7 +43,8 @@ output += [soft[soft.index("// Opt-in AVX-512 planning profile."):soft.index("//
 output += [soft[soft.index("// Binds fallback edges."):soft.index("static VuUpperFmacSoftOperandSource mVUselectUpperSoftOperandSource")]]
 for name in ["mVUGenerateSoftMulExactKernel", "mVUGenerateSoftMaddIntegratedLaneKernel",
              "mVUGenerateSoftAddExactLaneKernel", "mVUGenerateSoftMulExactVectorKernel",
-             "mVUGenerateSoftMulBoothPackedKernel", "mVUGenerateSoftMaddPackedKernels",
+             "mVUGenerateSoftMulBoothDirectKernel", "mVUGenerateSoftMulBoothPackedKernel",
+             "mVUGenerateSoftMaddPackedKernels",
              "mVUGenerateSoftMaddExactVectorKernels"]:
     output += [function(soft, name)]
 output += [lower[lower.index("struct mVUSoftDivCapTailPatch"):lower.index("static void mVUemitLowerSoftQAndStatusWriteback")]]

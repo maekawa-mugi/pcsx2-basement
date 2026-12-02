@@ -684,11 +684,26 @@ namespace x86Emitter
 	extern void xVPSRADImm(const xRegisterSSE& dst, const xRegisterSSE& src, u8 imm8);
 	extern void xVPXORD(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2);
 	extern void xVPADDD(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2);
+	// Z/Y suffixes select the vector width. SSE register objects supply the register IDs.
+	extern void xVPSLLVDZ(const xRegisterSSE& dst, const xRegisterSSE& src, const xRegisterSSE& counts);
+	extern void xVPSRLVDZ(const xRegisterSSE& dst, const xRegisterSSE& src, const xRegisterSSE& counts);
+	extern void xVPERMDZ(const xRegisterSSE& dst, const xRegisterSSE& indices, const xRegisterSSE& table);
+	extern void xVPADDDZ(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2);
+	extern void xVPXORDZ(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2);
+	extern void xVSHUFI32X4Z(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2, u8 imm8);
+	extern void xVEXTRACTI32X4Z(const xRegisterSSE& dst, const xRegisterSSE& src, u8 lane);
+	extern void xVMOVDQA32Z(const xRegisterSSE& dst, const xIndirectVoid& src);
+	extern void xVPMOVZXDQY(const xRegisterSSE& dst, const xRegisterSSE& src);
+	extern void xVPMULUDQY(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2);
+	extern void xVPSRLQImmY(const xRegisterSSE& dst, const xRegisterSSE& src, u8 imm8);
+	extern void xVPSRLDImm(const xRegisterSSE& dst, const xRegisterSSE& src, u8 imm8);
 	extern void xVADDSS_RZ(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2);
 	extern void xKMOVD(const xRegisterK& dst, const xRegister32& src);
 	extern void xKMOVD(const xRegister32& dst, const xRegisterK& src);
 	extern void xKMOVW(const xRegisterK& dst, const xRegister32& src);
 	extern void xKMOVW(const xRegister32& dst, const xRegisterK& src);
+	extern void xKMOVQ(const xRegisterK& dst, const xRegister64& src);
+	extern void xKMOVQ(const xRegister64& dst, const xRegisterK& src);
 	extern void xKORW(const xRegisterK& dst, const xRegisterK& src1, const xRegisterK& src2);
 	extern void xKANDW(const xRegisterK& dst, const xRegisterK& src1, const xRegisterK& src2);
 	extern void xKXORW(const xRegisterK& dst, const xRegisterK& src1, const xRegisterK& src2);

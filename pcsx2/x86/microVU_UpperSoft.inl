@@ -2252,9 +2252,148 @@ static void mVUGenerateSoftMulExactVectorKernel(microVU& mVU)
 	xRET();
 }
 
+static void mVUGenerateSoftMulBoothDirectKernel(microVU& mVU)
+{
+	// Each ZMM has four Booth digits, with one 128-bit chunk per digit and one dword per VU lane.
+	alignas(64) static constexpr auto shifts = [] {
+		std::array<std::array<u32, 16>, 2> values{};
+		for (u32 group = 0; group < 2; group++)
+			for (u32 lane = 0; lane < 16; lane++)
+				values[group][lane] = group * 8 + (lane / 4) * 2;
+		return values;
+	}();
+	alignas(64) static constexpr auto magnitude_shifts = [] {
+		std::array<u32, 16> values{};
+		for (u32 i = 0; i < values.size(); i++)
+		{
+			const u32 magnitude = s_vu_soft_booth_decode_bytes[i & 7] & 3;
+			values[i] = magnitude == 0 ? 32 : magnitude - 1;
+		}
+		return values;
+	}();
+	alignas(64) static constexpr auto negate_masks = [] {
+		std::array<u32, 16> values{};
+		for (u32 i = 0; i < values.size(); i++)
+			values[i] = (s_vu_soft_booth_decode_bytes[i & 7] & 16) ? 0xffffffffu : 0;
+		return values;
+	}();
+	alignas(16) static constexpr u32 negate_bit_6[4] = {0x1000, 0x1000, 0x1000, 0x1000};
+	alignas(16) static constexpr u32 negate_bit_7[4] = {0x4000, 0x4000, 0x4000, 0x4000};
+	alignas(16) static constexpr u32 borrow_mask[4] = {0x7f8000, 0x7f8000, 0x7f8000, 0x7f8000};
+
+	// Internal ABI: rax/rdx = aligned inputs, rcx = aligned output, r10d = x86 lane mask.
+	// Use only the caller-clobbered vector bank and preserve the full k1 value.
+	mVU.softMulBoothPacked = xGetAlignedCallTarget();
+	xVMOVDQA32(xmm24, ptr128[rax]);
+	xVMOVDQA32(xmm25, ptr128[rdx]);
+	xVMOVDQA32(xmm26, ptr128[s_vu_soft_hidden_bit]);
+	xVPTERNLOGD(xmm24, xmm26, ptr128[s_vu_soft_mantissa], 0xec); // (a & mask) | hidden bit
+	xVPTERNLOGD(xmm25, xmm26, ptr128[s_vu_soft_mantissa], 0xec);
+	xVPSLLDImm(xmm25, xmm25, 1);
+	xVSHUFI32X4Z(xmm24, xmm24, xmm24, 0);
+	xVSHUFI32X4Z(xmm25, xmm25, xmm25, 0);
+	for (int group = 0; group < 2; group++)
+	{
+		xVMOVDQA32Z(xmm26, ptr[shifts[group].data()]);
+		xVPSRLVDZ(xmm27, xmm25, xmm26);
+		xVMOVDQA32Z(xmm28, ptr[magnitude_shifts.data()]);
+		xVPERMDZ(xmm28, xmm27, xmm28);
+		xVPADDDZ(xmm28, xmm28, xmm26);
+		xVPSLLVDZ(xmm28, xmm24, xmm28); // A dword shift by at least 32 produces zero.
+		xVMOVDQA32Z(xmm30, ptr[negate_masks.data()]);
+		xVPERMDZ(xmm30, xmm27, xmm30);
+		xVPSLLVDZ(xmm30, xmm30, xmm26);
+		xVPXORDZ(xmm28, xmm28, xmm30);
+		for (int digit = 0; digit < 4; digit++)
+			xVEXTRACTI32X4Z(xRegisterSSE(16 + group * 4 + digit), xmm28, digit);
+	}
+	// Only the last three digits contribute individual negate bits to the reduction.
+	xVEXTRACTI32X4Z(xmm27, xmm30, 1);
+	xVEXTRACTI32X4Z(xmm28, xmm30, 2);
+	xVEXTRACTI32X4Z(xmm29, xmm30, 3);
+	xVPTERNLOGD(xmm27, xmm27, ptr128[s_vu_soft_bit_10], 0x88);
+	xVPTERNLOGD(xmm28, xmm28, ptr128[negate_bit_6], 0x88);
+	xVPTERNLOGD(xmm29, xmm29, ptr128[negate_bit_7], 0x88);
+
+	const auto add3 = [](const xRegisterSSE& sum, const xRegisterSSE& b, const xRegisterSSE& c,
+						  const xRegisterSSE& carry) {
+		xVMOVDQA32(carry, sum);
+		xVPTERNLOGD(sum, b, c, 0x96);
+		xVPTERNLOGD(carry, b, c, 0xe8);
+		xVPSLLDImm(carry, carry, 1);
+	};
+	// Preserve the original CSA topology, including the pre-mask bits of digit 5.
+	add3(xmm17, xmm18, xmm19, xmm30);
+	xVMOVDQA32(xmm31, xmm21);
+	xVPTERNLOGD(xmm20, xmm20, ptr128[s_vu_soft_low_11_mask], 0x88);
+	xVPTERNLOGD(xmm21, xmm21, ptr128[s_vu_soft_low_12_mask], 0x88);
+	add3(xmm20, xmm21, xmm22, xmm26);
+	xVPTERNLOGD(xmm21, xmm31, ptr128[s_vu_soft_bit_11], 0x88);
+	xVPTERNLOGD(xmm26, xmm21, xmm28, 0xfe);
+	xVPTERNLOGD(xmm31, xmm31, ptr128[s_vu_soft_bit_10], 0x88);
+	xVPADDD(xmm31, xmm31, xmm27);
+	xVPTERNLOGD(xmm23, xmm31, xmm31, 0xfe);
+	add3(xmm16, xmm17, xmm30, xmm18);
+	add3(xmm23, xmm20, xmm26, xmm19);
+	add3(xmm18, xmm23, xmm19, xmm20);
+	add3(xmm16, xmm18, xmm20, xmm17);
+	xVPADDD(xmm17, xmm17, xmm29);
+
+	// Only bit 15 of the final CSA pair is consumed. The reference clears lower bits
+	// before adding the pair, so bit 15 is their XOR without any carry from below.
+	xVPSRLDImm(xmm25, xmm25, 1);
+	xVPMOVZXDQY(xmm24, xmm24);
+	xVPMOVZXDQY(xmm25, xmm25);
+	xVPMULUDQY(xmm24, xmm24, xmm25);
+	xVPMOVQD(xmm25, xmm24, true);
+	xVPSRLQImmY(xmm24, xmm24, 24);
+	xVPMOVQD(xmm24, xmm24, true);
+	// Fold (product bit 47 & bit 23) into the borrow test for bits 15..22.
+	xVPTERNLOGD(xmm24, xmm25, ptr128[s_vu_soft_hidden_bit], 0x80);
+	xVPSRLDImm(xmm24, xmm24, 8);
+	xVPTERNLOGD(xmm24, xmm25, xmm25, 0xfe);
+	xKMOVQ(r11, k1);
+	xKMOVW(k1, r10d);
+	xVPTESTNMD(k1, xmm24, ptr128[borrow_mask], k1);
+	xVPTERNLOGD(xmm16, xmm17, xmm25, 0x96, k1, true);
+	xVPTERNLOGD(xmm16, xmm16, ptr128[s_vu_soft_bit_15], 0x88);
+	xVPSRLDImm(xmm16, xmm16, 15);
+
+	// The first mantissa equal to one uses the reference table for its distinct boundary.
+	xVMOVDQA32(xmm24, ptr128[rax]);
+	xKMOVW(k1, r10d);
+	xVPTESTNMD(k1, xmm24, ptr128[s_vu_soft_mantissa], k1);
+	xKMOVW(r10d, k1);
+	xKMOVQ(k1, r11);
+	xVMOVDQA32(ptr128[rcx], xmm16);
+	xTEST(r10d, r10d);
+	xForwardJNZ8 first_one;
+	xRET();
+	first_one.SetTarget();
+	xPUSH(r8);
+	xMOV64(r8, reinterpret_cast<uptr>(MicroVUSoftFloatTables::first_one_correction_lookup));
+	for (int lane = 0; lane < 4; lane++)
+	{
+		xTEST(r10d, 1u << lane);
+		xForwardJZ8 next_lane;
+		xMOVZX(r11d, ptr16[rdx + lane * 4]);
+		xMOVZX(r11d, ptr8[xAddressVoid(r8, r11, 1)]);
+		xMOV(ptr32[rcx + lane * 4], r11d);
+		next_lane.SetTarget();
+	}
+	xPOP(r8);
+	xRET();
+}
+
 static void mVUGenerateSoftMulBoothPackedKernel(microVU& mVU)
 {
 	const bool use_avx512_booth = x86Emitter::avx512.HasCore();
+	const char* direct_booth = std::getenv("PCSX2_VU_SOFT_DIRECT_BOOTH");
+	if (use_avx512_booth && direct_booth && direct_booth[0] == '1')
+	{
+		mVUGenerateSoftMulBoothDirectKernel(mVU);
+		return;
+	}
 	constexpr sptr saved_xmm = 0;
 	const int full_lo = use_avx512_booth ? 0 : saved_xmm + 5 * 16;
 	const int full_hi = full_lo + 16;
