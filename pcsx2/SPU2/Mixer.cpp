@@ -8,6 +8,8 @@
 #include "SPU2/interpolate_table.h"
 
 #include "common/Assertions.h"
+
+#include <bit>
 #include "common/VectorIntrin.h"
 
 #ifdef _M_X86
@@ -369,16 +371,6 @@ static __forceinline s32 GetVoiceValues(V_Core& thiscore, uint voiceidx)
 // Supposedly this is 100% accurate
 static __forceinline void UpdateNoise(V_Core& thiscore)
 {
-	static const uint8_t noise_add[64] = {
-		1, 0, 0, 1, 0, 1, 1, 0,
-		1, 0, 0, 1, 0, 1, 1, 0,
-		1, 0, 0, 1, 0, 1, 1, 0,
-		1, 0, 0, 1, 0, 1, 1, 0,
-		0, 1, 1, 0, 1, 0, 0, 1,
-		0, 1, 1, 0, 1, 0, 0, 1,
-		0, 1, 1, 0, 1, 0, 0, 1,
-		0, 1, 1, 0, 1, 0, 0, 1};
-
 	static const uint16_t noise_freq_add[5] = {
 		0, 84, 140, 180, 210};
 
@@ -397,10 +389,14 @@ static __forceinline void UpdateNoise(V_Core& thiscore)
 
 	if (thiscore.NoiseCnt >= level)
 	{
-		while (thiscore.NoiseCnt >= level)
-			thiscore.NoiseCnt -= level;
+		if ((level & (level - 1)) == 0)
+			thiscore.NoiseCnt &= level - 1; // power-of-two level: repeated subtraction == mask (ADD-SPU-07)
+		else
+			while (thiscore.NoiseCnt >= level)
+				thiscore.NoiseCnt -= level;
 
-		thiscore.NoiseOut = (thiscore.NoiseOut << 1) | noise_add[(thiscore.NoiseOut >> 10) & 63];
+		// noise_add[(NoiseOut >> 10) & 63] == 1 ^ parity(index & 0x27) (ADD-SPU-08, needs proper testing)
+		thiscore.NoiseOut = (thiscore.NoiseOut << 1) | (1u ^ (std::popcount((thiscore.NoiseOut >> 10) & 0x27u) & 1));
 	}
 }
 

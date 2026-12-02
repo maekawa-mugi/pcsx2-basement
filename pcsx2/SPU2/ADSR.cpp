@@ -46,20 +46,9 @@ bool V_ADSR::Calculate(int voiceidx)
 
 	// maybe not correct for the "infinite" settings
 	u32 counter_inc = 0x8000 >> std::max(0, p.Shift - 11);
-	s32 level_inc = p.Step << std::max(0, 11 - p.Shift);
 
-	if (p.Exp)
-	{
-		if (!p.Decr && Value > 0x6000)
-		{
-			counter_inc >>= 2;
-		}
-
-		if (p.Decr)
-		{
-			level_inc = (s16)((level_inc * Value) >> 15);
-		}
-	}
+	if (p.Exp && !p.Decr && Value > 0x6000)
+		counter_inc >>= 2;
 
 	counter_inc = std::max<u32>(1, counter_inc);
 	Counter += counter_inc;
@@ -67,6 +56,10 @@ bool V_ADSR::Calculate(int voiceidx)
 	if (Counter >= 0x8000)
 	{
 		Counter = 0;
+		// The exponential decay multiply only matters when the level changes (ADD-SPU-02).
+		s32 level_inc = p.Step << std::max(0, 11 - p.Shift);
+		if (p.Exp && p.Decr)
+			level_inc = (s16)((level_inc * Value) >> 15);
 		Value = std::clamp<s32>(Value + level_inc, 0, INT16_MAX);
 	}
 
@@ -126,20 +119,9 @@ void V_VolumeSlide::UpdateSlide()
 	}
 
 	u32 counter_inc = 0x8000 >> std::max(0, Shift - 11);
-	s32 level_inc = step_size << std::max(0, 11 - Shift);
 
-	if (Exp)
-	{
-		if (!Decr && Value > 0x6000)
-		{
-			counter_inc >>= 2;
-		}
-
-		if (Decr)
-		{
-			level_inc = (s16)((level_inc * Value) >> 15);
-		}
-	}
+	if (Exp && !Decr && Value > 0x6000)
+		counter_inc >>= 2;
 
 	// Allow counter_inc to be zero only in when all bits
 	// of the rate field are set
@@ -149,16 +131,18 @@ void V_VolumeSlide::UpdateSlide()
 	}
 	Counter += counter_inc;
 
-	// If negative phase "increase" to -0x8000 or "decrease" towards 0
-	// Unless in Exp + Decr modes
-	if (!(Exp && Decr))
-	{
-		level_inc = Phase ? -level_inc : level_inc;
-	}
-
 	if (Counter >= 0x8000)
 	{
 		Counter = 0;
+
+		// Level increment (and its exponential multiply) is only needed here (ADD-SPU-02).
+		s32 level_inc = step_size << std::max(0, 11 - Shift);
+		if (Exp && Decr)
+			level_inc = (s16)((level_inc * Value) >> 15);
+		// If negative phase "increase" to -0x8000 or "decrease" towards 0
+		// Unless in Exp + Decr modes
+		if (!(Exp && Decr))
+			level_inc = Phase ? -level_inc : level_inc;
 
 		if (!Decr)
 		{
