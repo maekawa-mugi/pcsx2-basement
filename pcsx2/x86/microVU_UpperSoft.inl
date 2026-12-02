@@ -4192,6 +4192,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			// Reject only products for which the PS2 Booth correction can reach a
 			// retained bit. The complete generated path owns those uncommon lanes.
 			std::optional<xForwardJump32> stackless_low_half_needs_no_booth;
+			std::optional<xForwardJump32> stackless_booth_corrected;
 			if (variant >= 3)
 			{
 				// Booth's discarded tree is zero for every lane when the shared
@@ -4218,7 +4219,37 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 				xKORW(k3, k3, k1);
 				// KTESTW sets CF when ~k3 & k4 is zero, so this needs no AND-NOT mask (needs proper testing).
 				xKTESTW(k3, k4);
-				stackless_booth_product_failed.emplace(Jcc_NotCarry);
+				// Lanes that need the Booth correction call the kernel here instead of failing the whole
+				// stackless attempt, which then redid the MADD on the register path (as for MUL). The kernel
+				// preserves XMM0-15, r8/r9 and k1-k7 apart from k1, which it restores; the constants in
+				// XMM16-18 are reloaded. Needs proper testing in games (harness: inline_tests).
+				xForwardJump32 stackless_booth_needed(Jcc_NotCarry);
+				mVUColdSection booth_cold(mVU, "madd_stackless_booth");
+				stackless_booth_needed.SetTarget();
+				xKANDNW(k5, k3, k4);
+				xKMOVW(r10d, k5);
+				xSUB(rsp, 48);
+				xMOVAPS(ptr128[rsp], source);
+				xMOVAPS(ptr128[rsp + 16], native_operand);
+				xMOV(rax, rsp);
+				xLEA(rdx, ptr[rsp + 16]);
+				xLEA(rcx, ptr[rsp + 32]);
+				mVUemitSoftProfileCount(AVX512Profile::VuMulBoothCall);
+				xCALL(mVU.softMulBoothPacked);
+				xMOVAPS(native_work, ptr128[rsp + 32]);
+				xADD(rsp, 48);
+				xVMOVDQA32(xmm16, ptr128[s_vu_soft_zero]);
+				xVMOVDQA32(xmm17, ptr128[s_vu_soft_exp_field]);
+				xVMOVDQA32(xmm18, ptr128[s_vu_soft_borrow_limit]);
+				if (!prepare_product_before_booth)
+					xMUL.PS(native_product, native_operand);
+				// A host product saturated to FLT_MAX must fail before the correction moves it below the limit.
+				xPAND(native_invalid, native_product, ptr128[s_vu_soft_abs]);
+				xVPCMPD(k5, native_invalid, ptr128[s_vu_soft_max_safe], 6, k4);
+				xKORTESTW(k5, k5);
+				stackless_booth_product_failed.emplace(Jcc_NotZero);
+				xPSUB.D(native_product, native_work);
+				stackless_booth_corrected.emplace();
 			}
 			else
 			{
@@ -4235,6 +4266,8 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 				stackless_low_half_needs_no_booth->SetTarget();
 			if (!prepare_product_before_booth)
 				xMUL.PS(native_product, native_operand);
+			if (stackless_booth_corrected.has_value())
+				stackless_booth_corrected->SetTarget();
 			if (!flush_to_zero)
 			{
 				xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
