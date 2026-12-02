@@ -352,11 +352,26 @@ __fi void mVUaddrFix(mV, const xAddressReg& gprReg, const xAddressReg& tmpReg)
 
 __fi std::optional<xAddressVoid> mVUoptimizeConstantAddr(mV, u32 srcreg, s32 offset, s32 offsetSS_)
 {
-	// if we had const prop for VIs, we could do that here..
+	// VI00 is always zero; any other register must have a block-local constant recorded for this
+	// instruction's read of it (ADD-VU-01/02, needs proper testing in games).
+	s32 base = 0;
 	if (srcreg != 0)
-		return std::nullopt;
+	{
+		bool found = false;
+		for (const microVIreg& read : mVUlow.VI_read)
+		{
+			if (read.used && read.reg == srcreg && read.constValid)
+			{
+				base = read.constValue;
+				found = true;
+				break;
+			}
+		}
+		if (!found)
+			return std::nullopt;
+	}
 
-	const s32 addr = 0 + offset;
+	const s32 addr = base + offset;
 	if (isVU1)
 	{
 		return ptr[mVU.regs().Mem + ((addr & 0x3FFu) << 4) + offsetSS_];

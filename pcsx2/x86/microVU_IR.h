@@ -108,6 +108,10 @@ struct microVIreg
 {
 	u8 reg;  // Reg Index
 	u8 used; // Reg is Used? (Read/Written)
+	// Value of the register when this instruction reads it, if block-local constant propagation knows it
+	// (ADD-VU-01/02). Only meaningful for reads recorded by analyzeVIreg1.
+	u8 constValid;
+	u16 constValue;
 };
 
 struct microConstInfo

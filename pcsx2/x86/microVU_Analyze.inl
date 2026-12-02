@@ -112,6 +112,8 @@ __ri void analyzeVIreg1(mV, int xReg, microVIreg& viRead)
 		mVUstall    = std::max(mVUstall, mVUregs.VI[xReg]);
 		viRead.reg  = xReg;
 		viRead.used = 1;
+		viRead.constValid = mVUconstReg[xReg].isValid && mVUregs.VI[xReg] == 0; // no write still in flight
+		viRead.constValue = static_cast<u16>(mVUconstReg[xReg].regValue);
 	}
 }
 
@@ -227,10 +229,17 @@ __fi void mVUanalyzeIALU2(mV, int Is, int It)
 
 __fi void mVUanalyzeIADDI(mV, int Is, int It, s16 imm)
 {
+	// Read Is's constant before the destination write invalidates it (Is may equal It).
+	const bool is_const = Is && mVUconstReg[Is].isValid;
+	const u16 is_value = is_const ? static_cast<u16>(mVUconstReg[Is].regValue) : 0;
 	mVUanalyzeIALU2(mVU, Is, It);
 	if (!Is && !EmuConfig.Gamefixes.IbitHack)
 	{
 		setConstReg(It, imm);
+	}
+	else if (is_const && !EmuConfig.Gamefixes.IbitHack)
+	{
+		setConstReg(It, static_cast<u16>(is_value + imm)); // 16-bit VI wrap
 	}
 }
 
