@@ -57,6 +57,9 @@ class BaseBlockArray
 	std::vector<std::unique_ptr<Chunk>> chunks;
 	std::vector<s32> starts;
 	s32 _Size;
+	// Chunk hit by the previous operator[]: sequential walks stay in one 256-entry chunk, so check it
+	// before the binary search (ADD-JIT-02). Only a hint, always revalidated against `starts`/`count`.
+	mutable size_t lastChunk = 0;
 
 	// Last chunk whose first startpc is <= startpc (chunk 0 when startpc is below everything).
 	__fi size_t findChunk(u32 startpc) const
@@ -179,7 +182,12 @@ public:
 
 	__fi BASEBLOCKEX& operator[](int idx) const
 	{
-		const size_t c = findChunkByIndex(idx);
+		size_t c = lastChunk;
+		if (c >= chunks.size() || idx < starts[c] || idx >= starts[c] + static_cast<s32>(chunks[c]->count))
+		{
+			c = findChunkByIndex(idx);
+			lastChunk = c;
+		}
 		return chunks[c]->items[idx - starts[c]];
 	}
 
