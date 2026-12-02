@@ -62,6 +62,9 @@ output += ["static int s_harness_xmm_temp = 0;\n"
            "static int _allocTempXMMreg(XMMSSEType) { return 14 + (s_harness_xmm_temp++ & 1); }\n"
            "static void _freeXMMreg(int) {}\n"]
 output += ["template <bool subtract, bool madd>\n" + function(ee, "fpuEmitSoftAddFast")]
+# microVU block-link flag instance reordering (gprT1/gprT2 as in microVU_Misc.h).
+flags = (root / "pcsx2/x86/microVU_Flags.inl").read_text()
+output += ["#ifndef gprT1\n#define gprT1 eax\n#define gprT2 ecx\n#endif\nusing xmm = xRegisterSSE;\n" + function(flags, "mVUpermuteFlagInstances")]
 Path(sys.argv[1]).write_text("\n".join(output))
 # Extract the complete production MMI instruction sequences. Only register
 # allocation and profiling are replaced; the emitted arithmetic is unchanged.

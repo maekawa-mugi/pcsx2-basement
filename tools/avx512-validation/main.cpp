@@ -1733,6 +1733,39 @@ int main()
 		std::printf("PASS EE SQRT and 1/x closed forms and kernels (AVX2, AVX-512; DIV and DIV cap): %llu inputs vs PS2Float (all mantissas)\n", (unsigned long long)checked);
 	}
 
+	// microVU flag instance reordering at block links: every one of the 256 index maps, against
+	// dst[i] = src[b[i]], with the GPR path (<= 2 distinct sources) and the SHUFPS fallback.
+	{
+		alignas(16) static u32 flags[4];
+		using Fn = void (*)();
+		std::mt19937 frng(0x666c6167);
+		for (int map = 0; map < 256; map++)
+		{
+			const int b[4] = {map & 3, (map >> 2) & 3, (map >> 4) & 3, (map >> 6) & 3};
+			const auto fn = reinterpret_cast<Fn>(xGetAlignedCallTarget());
+			saveABI();
+			mVUpermuteFlagInstances(flags, b, xmm5);
+			restoreABI();
+			for (int trial = 0; trial < 4; trial++)
+			{
+				u32 before[4];
+				for (u32& v : flags)
+					v = frng();
+				std::memcpy(before, flags, sizeof(before));
+				fn();
+				for (int i = 0; i < 4; i++)
+				{
+					if (flags[i] != before[b[i]])
+					{
+						std::printf("FAIL mVU flag instance permutation %02x lane %d\n", map, i);
+						return 1;
+					}
+				}
+			}
+		}
+		std::puts("PASS mVU flag instance permutation: all 256 maps");
+	}
+
 	// EE FPU ADD/SUB and MADD/MSUB add-stage inline fast path (fpuEmitSoftAddFast, VADDSS {rz-sae})
 	// with the kernel as its slow path, against the kernel alone and, for ADD/SUB and flag-free MADD,
 	// PS2Float Add/Sub. Exponent gaps around the 24/25 cutoff, exponents 0/1/253/254/255, short

@@ -258,6 +258,38 @@ __fi void mVUsetFlags(mV, microFlagCycles& mFC)
 #define shuffleMac     ((bMac[3] << 6) | (bMac[2] << 4) | (bMac[1] << 2) | bMac[0])
 #define shuffleClip    ((bClip[3] << 6) | (bClip[2] << 4) | (bClip[1] << 2) | bClip[0])
 
+// Reorders the 4 mac/clip flag instances (dst[i] = src[b[i]]) for block linking. The last instance
+// was usually just written by a 32-bit store, which a 128-bit reload cannot forward from (a ~15
+// cycle stall measured at block ends). With at most two distinct sources, move dwords through
+// gprT1/gprT2 instead, and skip unchanged instances. Needs proper testing.
+static void mVUpermuteFlagInstances(u32* flags, const int b[4], const xmm& temp)
+{
+	if (b[0] == 0 && b[1] == 1 && b[2] == 2 && b[3] == 3)
+		return;
+	int src[2] = {b[0], -1};
+	for (int i = 1; i < 4; i++)
+	{
+		if (b[i] == src[0] || b[i] == src[1])
+			continue;
+		if (src[1] >= 0)
+		{
+			xMOVAPS(temp, ptr128[flags]);
+			xSHUF.PS(temp, temp, (b[3] << 6) | (b[2] << 4) | (b[1] << 2) | b[0]);
+			xMOVAPS(ptr128[flags], temp);
+			return;
+		}
+		src[1] = b[i];
+	}
+	xMOV(gprT1, ptr32[&flags[src[0]]]);
+	if (src[1] >= 0)
+		xMOV(gprT2, ptr32[&flags[src[1]]]);
+	for (int i = 0; i < 4; i++)
+	{
+		if (b[i] != i)
+			xMOV(ptr32[&flags[i]], b[i] == src[0] ? gprT1 : gprT2);
+	}
+}
+
 // Recompiles Code for Proper Flags on Block Linkings
 __fi void mVUsetupFlags(mV, microFlagCycles& mFC)
 {
@@ -326,9 +358,7 @@ __fi void mVUsetupFlags(mV, microFlagCycles& mFC)
 			DevCon.WriteLn("mVU%d - Mac Flag", mVU.index);
 		int bMac[4];
 		sortFlag(mFC.xMac, bMac, mFC.cycles);
-		xMOVAPS(xmmT1, ptr128[mVU.macFlag]);
-		xSHUF.PS(xmmT1, xmmT1, shuffleMac);
-		xMOVAPS(ptr128[mVU.macFlag], xmmT1);
+		mVUpermuteFlagInstances(mVU.macFlag, bMac, xmmT1);
 	}
 
 	if (doCFlagInsts && __Clip)
@@ -337,9 +367,7 @@ __fi void mVUsetupFlags(mV, microFlagCycles& mFC)
 			DevCon.WriteLn("mVU%d - Clip Flag", mVU.index);
 		int bClip[4];
 		sortFlag(mFC.xClip, bClip, mFC.cycles);
-		xMOVAPS(xmmT2, ptr128[mVU.clipFlag]);
-		xSHUF.PS(xmmT2, xmmT2, shuffleClip);
-		xMOVAPS(ptr128[mVU.clipFlag], xmmT2);
+		mVUpermuteFlagInstances(mVU.clipFlag, bClip, xmmT2);
 	}
 }
 

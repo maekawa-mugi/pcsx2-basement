@@ -203,7 +203,10 @@ static void mVUupdateFlags(mV, const xmm& reg, const xmm& regT1in = xEmptyReg, c
 	}
 	if (sFLAG.doFlag)
 	{
-		xAND(mReg, 0xFF); // Ignore overflow bits, they're handled separately
+		// Only the legacy overflow check above adds bits past 7 (MAC overflow bits 12-15); the
+		// sign/zero bits stay in 0-7 even after SHIFT_XYZW (lane x moves up by at most 3).
+		if (mFLAG.doFlag && CHECK_VUOVERFLOWHACK && !CHECK_VU_SOFT(mVU.index))
+			xAND(mReg, 0xFF); // Ignore overflow bits, they're handled separately
 		xOR(sReg, mReg);
 		if (sFLAG.doNonSticky)
 		{
