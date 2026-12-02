@@ -191,6 +191,25 @@ TEST(EVEXZydis, BoothMixedWidthAndMaskForms)
 	}
 }
 
+TEST(EVEXZydis, MaskedDwordAddSubMemory)
+{
+	const auto check = [](const std::function<void()>& emit, ZydisMnemonic mnemonic, ZydisMaskMode mode) {
+		Decoded dec;
+		ASSERT_TRUE(Decode(emit, dec)) << EmittedHex();
+		EXPECT_EQ(dec.insn.mnemonic, mnemonic);
+		EXPECT_EQ(dec.insn.length, dec.emitted);
+		EXPECT_EQ(dec.insn.avx.mask.reg, ZYDIS_REGISTER_K7);
+		EXPECT_EQ(dec.insn.avx.mask.mode, mode);
+		EXPECT_TRUE(RegIs(dec, 0, ZYDIS_REGISTER_XMM29));
+		EXPECT_TRUE(RegIs(dec, 1, ZYDIS_REGISTER_XMM19));
+		ASSERT_EQ(dec.ops[2]->type, ZYDIS_OPERAND_TYPE_MEMORY);
+		EXPECT_EQ(dec.ops[2]->mem.base, ZYDIS_REGISTER_R13);
+		EXPECT_EQ(dec.ops[2]->mem.disp.value, -64);
+	};
+	check([] { xVPADDD(xmm29, xmm19, ptr128[r13 - 64], k7); }, ZYDIS_MNEMONIC_VPADDD, ZYDIS_MASK_MODE_MERGING);
+	check([] { xVPSUBD(xmm29, xmm19, ptr128[r13 - 64], k7, true); }, ZYDIS_MNEMONIC_VPSUBD, ZYDIS_MASK_MODE_ZEROING);
+}
+
 TEST(EVEXZydis, StaticRoundingForms)
 {
 	for (int reg = 0; reg < 32; reg++)

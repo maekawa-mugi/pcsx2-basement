@@ -684,6 +684,9 @@ namespace x86Emitter
 	extern void xVPSRADImm(const xRegisterSSE& dst, const xRegisterSSE& src, u8 imm8);
 	extern void xVPXORD(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2);
 	extern void xVPADDD(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2);
+	extern void xVPADDD(const xRegisterSSE& dst, const xRegisterSSE& src1, const xIndirectVoid& src2, const xRegisterK& mask);
+	extern void xVPSUBD(const xRegisterSSE& dst, const xRegisterSSE& src1, const xIndirectVoid& src2,
+		const xRegisterK& mask, bool zeroing = false);
 	// Z/Y suffixes select the vector width. SSE register objects supply the register IDs.
 	extern void xVPSLLVDZ(const xRegisterSSE& dst, const xRegisterSSE& src, const xRegisterSSE& counts);
 	extern void xVPSRLVDZ(const xRegisterSSE& dst, const xRegisterSSE& src, const xRegisterSSE& counts);

@@ -883,6 +883,31 @@ const xRegister32
 		EmitSibMagicEVEX(dst.GetId() & 7, src, 64);
 	}
 
+	static void EmitEVEXDwordAddSub(u8 opcode, const xRegisterSSE& dst, const xRegisterSSE& src1,
+		const xIndirectVoid& src2, const xRegisterK& mask, bool zeroing)
+	{
+		pxAssert(dst.GetId() >= 0 && dst.GetId() < static_cast<int>(iREGCNT_XMM_EVEX));
+		pxAssert(src1.GetId() >= 0 && src1.GetId() < static_cast<int>(iREGCNT_XMM_EVEX));
+		pxAssert(mask.GetId() < 8 && (!zeroing || mask.GetId() != 0));
+		xWrite8(0x62);
+		xWrite8(GetEVEXMoveP0(dst, src2));
+		xWrite8(((~src1.GetId() & 0x0f) << 3) | 0x05);
+		xWrite8((zeroing ? 0x80 : 0) | ((~src1.GetId() & 0x10) >> 1) | mask.GetId());
+		xWrite8(opcode);
+		EmitSibMagicEVEX(dst.GetId() & 7, src2, 16);
+	}
+
+	void xVPADDD(const xRegisterSSE& dst, const xRegisterSSE& src1, const xIndirectVoid& src2, const xRegisterK& mask)
+	{
+		EmitEVEXDwordAddSub(0xfe, dst, src1, src2, mask, false);
+	}
+
+	void xVPSUBD(const xRegisterSSE& dst, const xRegisterSSE& src1, const xIndirectVoid& src2,
+		const xRegisterK& mask, bool zeroing)
+	{
+		EmitEVEXDwordAddSub(0xfa, dst, src1, src2, mask, zeroing);
+	}
+
 	// VPTERNLOGD xmm, xmm, m128, imm8 (EVEX.128.66.0F3A.W0 25). Memory form of the register one in simd.cpp.
 	void xVPTERNLOGD(const xRegisterSSE& dst, const xRegisterSSE& src1, const xIndirectVoid& src2, u8 imm8)
 	{
