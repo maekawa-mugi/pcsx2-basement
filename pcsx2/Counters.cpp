@@ -5,6 +5,8 @@
 #include <cmath>
 
 #include "Common.h"
+
+#include <bit>
 #include "R3000A.h"
 #include "Counters.h"
 #include "IopCounters.h"
@@ -748,7 +750,10 @@ __fi void rcntSyncCounter(int i)
 {
 	if (counters[i].mode.ClockSource != 0x3) // don't count hblank sources
 	{
-		const u32 change = (cpuRegs.cycle - counters[i].startCycle) / counters[i].rate;
+		// Rates 2/32/512 are powers of two: shift instead of a 64-bit division (ADD-TIME-01, needs proper testing).
+		const u32 rate = counters[i].rate;
+		const u64 elapsed = cpuRegs.cycle - counters[i].startCycle;
+		const u32 change = (rate & (rate - 1)) == 0 ? static_cast<u32>(elapsed >> std::countr_zero(rate)) : static_cast<u32>(elapsed / rate);
 		counters[i].startCycle += change * counters[i].rate;
 
 		counters[i].startCycle &= ~((u64)counters[i].rate - 1);
