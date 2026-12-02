@@ -120,6 +120,9 @@ static constexpr const u32 (&s_vu_soft_max_safe)[4] = s_vu_soft_hot.max_safe;
 static constexpr const u32 (&s_vu_soft_exp_sum_380)[4] = s_vu_soft_hot.exp_sum_380;
 static constexpr const u32 (&s_vu_soft_exp_sum_382)[4] = s_vu_soft_hot.exp_sum_382;
 static constexpr const u32 (&s_vu_soft_exp_sum_128)[4] = s_vu_soft_hot.exp_sum_128;
+// For an absolute float encoding x, adding exp_field (0x7f800000) folds
+// (x - hidden_bit) ^ sign into one wrapping dword operation. A signed compare
+// against the biased maximum then rejects either end of the normal range.
 static constexpr const u32 (&s_vu_soft_safe_range_biased_max)[4] = s_vu_soft_hot.safe_range_biased_max;
 static constexpr const u32 (&s_vu_soft_finite_range_biased_max)[4] = s_vu_soft_hot.finite_range_biased_max;
 static constexpr const u32 (&s_vu_soft_exp_field)[4] = s_vu_soft_hot.exp_field;

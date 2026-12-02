@@ -3825,8 +3825,7 @@ static void mVUemitUpperInlineMulExactResult(microVU& mVU, VuUpperFmacSoftDescri
 		if (!operand_is_vf0_zero)
 		{
 			xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
-			xPSUB.D(native_work, ptr128[s_vu_soft_hidden_bit]);
-			xPXOR(native_work, ptr128[s_vu_soft_sign]);
+			xPADD.D(native_work, ptr128[s_vu_soft_exp_field]);
 			if (use_k_mul)
 			{
 				xVPCMPD(k6, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
@@ -4393,8 +4392,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 				xVPCMPD(k2, native_work, xmm16, 0);
 			else
 				xPCMP.EQD(native_invalid, native_work, ptr128[s_vu_soft_zero]);
-			xPSUB.D(native_work, ptr128[s_vu_soft_hidden_bit]);
-			xPXOR(native_work, ptr128[s_vu_soft_sign]);
+			xPADD.D(native_work, ptr128[s_vu_soft_exp_field]);
 			if (use_avx512_stackless_masks)
 			{
 				xVPCMPD(k3, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
@@ -4456,8 +4454,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		xForwardJNZ32 compact_acc_overflow_failed;
 		xMOVAPS(native_product, source);
 		xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
-		xPSUB.D(native_work, ptr128[s_vu_soft_hidden_bit]);
-		xPXOR(native_work, ptr128[s_vu_soft_sign]);
+		xPADD.D(native_work, ptr128[s_vu_soft_exp_field]);
 		if (use_k)
 			xVPCMPD(k1, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
 		else
@@ -4480,8 +4477,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 
 		xMOVAPS(native_operand, accumulator);
 		xPAND(native_work, native_operand, ptr128[s_vu_soft_abs]);
-		xPSUB.D(native_work, ptr128[s_vu_soft_hidden_bit]);
-		xPXOR(native_work, ptr128[s_vu_soft_sign]);
+		xPADD.D(native_work, ptr128[s_vu_soft_exp_field]);
 		if (use_k)
 		{
 			xVPCMPD(k2, native_work, ptr128[s_vu_soft_finite_range_biased_max], 6);
@@ -4518,8 +4514,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		xADD.PS(native_product, native_work);
 
 		xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
-		xPSUB.D(native_work, ptr128[s_vu_soft_hidden_bit]);
-		xPXOR(native_work, ptr128[s_vu_soft_sign]);
+		xPADD.D(native_work, ptr128[s_vu_soft_exp_field]);
 		if (use_k)
 		{
 			xVPCMPD(k2, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
@@ -4879,8 +4874,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			}
 		}
 		xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
-		xPSUB.D(native_work, ptr128[s_vu_soft_hidden_bit]);
-		xPXOR(native_work, ptr128[s_vu_soft_sign]);
+		xPADD.D(native_work, ptr128[s_vu_soft_exp_field]);
 		if (use_k)
 		{
 			xVPCMPD(k2, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
@@ -5095,8 +5089,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xMOVAPS(ptr128[rsp + register_both_zero], native_power);
 		}
 		xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
-		xPSUB.D(native_work, ptr128[s_vu_soft_hidden_bit]);
-		xPXOR(native_work, ptr128[s_vu_soft_sign]);
+		xPADD.D(native_work, ptr128[s_vu_soft_exp_field]);
 		// Round-toward-zero saturates a host overflow at max finite. Exclude that
 		// boundary so PS2 extended-exponent results use the exact fallback.
 		if (use_k)
@@ -5314,8 +5307,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			retry_table_done.SetTarget();
 			retry_booth_section.reset();
 			xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
-			xPSUB.D(native_work, ptr128[s_vu_soft_hidden_bit]);
-			xPXOR(native_work, ptr128[s_vu_soft_sign]);
+			xPADD.D(native_work, ptr128[s_vu_soft_exp_field]);
 			xVPCMPD(k6, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
 			xKANDNW(k6, k1, k6);
 			xKANDNW(k6, k3, k6);
@@ -5405,8 +5397,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xKORW(k4, k4, k5);
 			// Range of the scaled result; product-zero lanes hold the ACC itself and always pass.
 			xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
-			xPSUB.D(native_work, ptr128[s_vu_soft_hidden_bit]);
-			xPXOR(native_work, ptr128[s_vu_soft_sign]);
+			xPADD.D(native_work, ptr128[s_vu_soft_exp_field]);
 			xVPCMPD(k2, native_work, ptr128[s_vu_soft_safe_range_biased_max], 6);
 			xKANDNW(k2, k4, k2);
 			xKANDNW(k2, k1, k2);
