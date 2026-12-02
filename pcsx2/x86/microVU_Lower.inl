@@ -2383,14 +2383,20 @@ mVUop(mVU_LQD)
 	{
 		void* ptr = mVU.regs().Mem;
 		xAddressReg is = xEmptyReg;
+		// VU0 address resolution can synchronize access to the VU1 register window.
+		const bool needs_address = isVU0 || !mVUlow.noWriteVF;
 		if (_Is_ || isVU0) // Access VU1 regs mem-map in !_Is_ case
 		{
 			const xRegister32& regS = mVU.regAlloc->allocGPR(_Is_, _Is_, mVUlow.backupVI);
 			xDEC(regS);
-			xMOVSX(gprT1, xRegister16(regS)); // TODO: Confirm
+			if (needs_address)
+				xMOVSX(gprT1, xRegister16(regS));
 			mVU.regAlloc->clearNeeded(regS);
-			mVUaddrFix(mVU, gprT1q, gprT2q);
-			is = gprT1q;
+			if (needs_address)
+			{
+				mVUaddrFix(mVU, gprT1q, gprT2q);
+				is = gprT1q;
+			}
 		}
 		else
 		{
@@ -2421,14 +2427,19 @@ mVUop(mVU_LQI)
 	{
 		void* ptr = mVU.regs().Mem;
 		xAddressReg is = xEmptyReg;
+		const bool needs_address = isVU0 || !mVUlow.noWriteVF;
 		if (_Is_)
 		{
 			const xRegister32& regS = mVU.regAlloc->allocGPR(_Is_, _Is_, mVUlow.backupVI);
-			xMOVSX(gprT1, xRegister16(regS)); // TODO: Confirm
+			if (needs_address)
+				xMOVSX(gprT1, xRegister16(regS));
 			xINC(regS);
 			mVU.regAlloc->clearNeeded(regS);
-			mVUaddrFix(mVU, gprT1q, gprT2q);
-			is = gprT1q;
+			if (needs_address)
+			{
+				mVUaddrFix(mVU, gprT1q, gprT2q);
+				is = gprT1q;
+			}
 		}
 		if (!mVUlow.noWriteVF)
 		{
