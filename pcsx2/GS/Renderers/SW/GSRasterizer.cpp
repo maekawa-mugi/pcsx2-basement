@@ -687,6 +687,22 @@ void GSRasterizer::DrawTriangle(const GSVertexSW* vertex, const u16* index)
 {
 	m_primcount++;
 
+	// Every worker walks every primitive, and with several workers most of them own none of a small
+	// triangle's rows. Decide that from the y extent alone, before the y sort and the other setup below.
+	// The rows are the same [max(ceil(ymin), top), min(ceil(ymax), bottom)) that tb gets further down.
+	// Needs proper testing (compare frame dumps against the old order of checks).
+	if (!HasEdge() && m_threads > 1)
+	{
+		const float ya = vertex[index[0]].p.y, yb = vertex[index[1]].p.y, yc = vertex[index[2]].p.y;
+		const float ymin = std::min(std::min(ya, yb), yc);
+		const float ymax = std::max(std::max(ya, yb), yc);
+		const int rtop = static_cast<int>(std::max(std::ceil(ymin), m_fscissor_y.x));
+		const int rbottom = static_cast<int>(std::min(std::ceil(ymax), m_fscissor_y.y));
+
+		if (rtop >= rbottom || !IsOneOfMyScanlines(rtop, rbottom))
+			return;
+	}
+
 	GSVertexSW2 edge;
 	GSVertexSW2 dedge;
 	GSVertexSW2 dscan;
