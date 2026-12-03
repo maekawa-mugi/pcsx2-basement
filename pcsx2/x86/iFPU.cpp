@@ -1939,23 +1939,26 @@ static void fpuEmitSoftMulFast(void (*emit_slow_call)())
 	// The Booth recoding only reads bits -1..15 of mb. With those zero every partial product is
 	// zero and the full product has bit 15 clear, so there is no correction (short constants
 	// such as 0.5, 1.5 or 100.0 take this path).
-	xTEST(r9d, 0xffff);
-	xForwardJZ8 no_correction;
+	// "no correction" is Ft low 16 bits zero, or the low 23 product bits at least 0x8000: one rarely taken branch
+	// instead of a branch on the (data-dependent) Ft bits and another on the product. Needs proper testing.
 	xMOV(ecx, eax);
 	xAND(ecx, 0x7fffff);
+	xTEST(r9d, 0xffff);
+	xMOV(r10d, 0x8000);
+	xCMOVZ(ecx, r10d); // Ft low 16 bits zero: pass the check below
 	xCMP(ecx, 0x8000);
 	xForwardJB32 slow_correction;
-	no_correction.SetTarget();
 	xMOV(r10d, eax);
 	xSHL(rdx, 32);
 	xOR(rdx, r10);
 	xSHR(rdx, 23); // truncated product mantissa, 24 or 25 bits
 	xINC(r11d); // e
-	xCMP(edx, 0x1000000);
-	xForwardJB8 normalized;
-	xSHR(edx, 1);
-	xINC(r11d);
-	normalized.SetTarget();
+	// The 24- or 25-bit product (a coin flip per operand pair) needs one more shift for 25 bits: take the
+	// carry out of the 24th bit (0 or 1) as the shift count and the exponent increment, no branch.
+	xMOV(ecx, edx);
+	xSHR(ecx, 24);
+	xSHR(edx, cl);
+	xADD(r11d, ecx);
 	xAND(edx, 0x7fffff);
 	xSHL(r11d, 23);
 	xOR(edx, r11d);
