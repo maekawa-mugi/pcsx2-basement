@@ -1546,83 +1546,58 @@ FPURECOMPILE_CONSTCODE(ABS_S, XMMINFO_WRITED | XMMINFO_READS);
 // The difference of the exponents = the amount that the smaller operand will be shifted right by.
 // Modification - the PS2 uses a single guard bit? (Coded by Nneeve)
 //------------------------------------------------------------------
+// The PS2 FPU has no guard bits: before an add/sub the operand with the smaller exponent loses the mantissa bits
+// that would be shifted right out of the 24-bit window (and everything but its sign when the exponents are 25 or
+// more apart). Both operand masks depend only on the exponent difference (-255..255), so they are looked up
+// instead of being selected with three data-dependent branches (the difference is close to random, the branches
+// mispredicted). Index = difference + 255.
+struct FpuAddSubMasks
+{
+	u32 d[511]; // mask for the first operand (smaller exponent: difference < 0)
+	u32 t[511]; // mask for the second operand (difference > 0)
+
+	constexpr FpuAddSubMasks() : d(), t()
+	{
+		for (int i = 0; i < 511; i++)
+		{
+			const int diff = i - 255;
+			d[i] = 0xffffffffu;
+			t[i] = 0xffffffffu;
+			if (diff >= 25)
+				t[i] = 0x80000000u;
+			else if (diff >= 1)
+				t[i] = 0xffffffffu << (diff - 1);
+			else if (diff <= -25)
+				d[i] = 0x80000000u;
+			else if (diff <= -1)
+				d[i] = 0xffffffffu << (-diff - 1);
+		}
+	}
+};
+alignas(64) static constexpr FpuAddSubMasks s_fpuAddSubMasks;
+
 void FPU_ADD_SUB(int regd, int regt, int issub)
 {
-	const int xmmtemp = _allocTempXMMreg(XMMT_FPS); //temporary for anding with regd/regt
-	xMOVD(ecx, xRegisterSSE(regd)); // ecx receives regd
-	xMOVD(eax, xRegisterSSE(regt)); // eax receives regt
-
-	//mask the exponents
+	const int xmmtemp = _allocTempXMMreg(XMMT_FPS);
+	const int xmmmask = _allocTempXMMreg(XMMT_FPS);
+	xMOVD(ecx, xRegisterSSE(regd));
+	xMOVD(eax, xRegisterSSE(regt));
 	xSHR(ecx, 23);
 	xSHR(eax, 23);
 	xAND(ecx, 0xff);
 	xAND(eax, 0xff);
-
-	xSUB(ecx, eax); //tempecx = exponent difference
-	xCMP(ecx, 25);
-	j8Ptr[0] = JGE8(0);
-	xCMP(ecx, 0);
-	j8Ptr[1] = JG8(0);
-	j8Ptr[2] = JE8(0);
-	xCMP(ecx, -25);
-	j8Ptr[3] = JLE8(0);
-
-	//diff = -24 .. -1 , expd < expt
-	xNEG(ecx);
-	xDEC(ecx);
-	xMOV(eax, 0xffffffff);
-	xSHL(eax, cl); //temp2 = 0xffffffff << tempecx
-	xMOVDZX(xRegisterSSE(xmmtemp), eax);
-	xAND.PS(xRegisterSSE(regd), xRegisterSSE(xmmtemp));
-	if (issub)
-		xSUB.SS(xRegisterSSE(regd), xRegisterSSE(regt));
-	else
-		xADD.SS(xRegisterSSE(regd), xRegisterSSE(regt));
-	j8Ptr[4] = JMP8(0);
-
-	x86SetJ8(j8Ptr[0]);
-	//diff = 25 .. 255 , expt < expd
-	xAND.PS(xRegisterSSE(xmmtemp), xRegisterSSE(regt), ptr[s_neg]);
-	if (issub)
-		xSUB.SS(xRegisterSSE(regd), xRegisterSSE(xmmtemp));
-	else
-		xADD.SS(xRegisterSSE(regd), xRegisterSSE(xmmtemp));
-	j8Ptr[5] = JMP8(0);
-
-	x86SetJ8(j8Ptr[1]);
-	//diff = 1 .. 24, expt < expd
-	xDEC(ecx);
-	xMOV(eax, 0xffffffff);
-	xSHL(eax, cl); //temp2 = 0xffffffff << tempecx
-	xMOVDZX(xRegisterSSE(xmmtemp), eax);
+	xSUB(ecx, eax); // exponent difference
+	xADD(ecx, 255); // table index (non-negative, so rcx is the zero-extended index)
+	xMOV64(rdx, reinterpret_cast<uptr>(&s_fpuAddSubMasks));
+	xMOVDZX(xRegisterSSE(xmmmask), ptr32[xAddressVoid(rdx, rcx, 4, offsetof(FpuAddSubMasks, d))]);
+	xAND.PS(xRegisterSSE(regd), xRegisterSSE(xmmmask));
+	xMOVDZX(xRegisterSSE(xmmtemp), ptr32[xAddressVoid(rdx, rcx, 4, offsetof(FpuAddSubMasks, t))]);
 	xAND.PS(xRegisterSSE(xmmtemp), xRegisterSSE(regt));
 	if (issub)
 		xSUB.SS(xRegisterSSE(regd), xRegisterSSE(xmmtemp));
 	else
 		xADD.SS(xRegisterSSE(regd), xRegisterSSE(xmmtemp));
-	j8Ptr[6] = JMP8(0);
-
-	x86SetJ8(j8Ptr[3]);
-	//diff = -255 .. -25, expd < expt
-	xAND.PS(xRegisterSSE(regd), ptr[s_neg]);
-	if (issub)
-		xSUB.SS(xRegisterSSE(regd), xRegisterSSE(regt));
-	else
-		xADD.SS(xRegisterSSE(regd), xRegisterSSE(regt));
-	j8Ptr[7] = JMP8(0);
-
-	x86SetJ8(j8Ptr[2]);
-	//diff == 0
-	if (issub)
-		xSUB.SS(xRegisterSSE(regd), xRegisterSSE(regt));
-	else
-		xADD.SS(xRegisterSSE(regd), xRegisterSSE(regt));
-
-	x86SetJ8(j8Ptr[4]);
-	x86SetJ8(j8Ptr[5]);
-	x86SetJ8(j8Ptr[6]);
-	x86SetJ8(j8Ptr[7]);
-
+	_freeXMMreg(xmmmask);
 	_freeXMMreg(xmmtemp);
 }
 
