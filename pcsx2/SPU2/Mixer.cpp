@@ -120,6 +120,11 @@ static void __forceinline XA_decode_block(s16* buffer, const s16* block, s32& pr
 	}
 }
 
+// EXT-SPU-04: snapshot of "either core has IRQEnable set", taken once per spu2Mix(). Mixing runs on the
+// thread that writes the SPU2 registers, and nothing below changes IRQEnable, so it cannot go stale
+// within one call. Needs proper testing with IRQ-driven streaming games.
+static bool s_mixIrqAny = true;
+
 static void __forceinline IncrementNextA(V_Core& thiscore, uint voiceidx)
 {
 	V_Voice& vc(thiscore.Voices[voiceidx]);
@@ -127,7 +132,7 @@ static void __forceinline IncrementNextA(V_Core& thiscore, uint voiceidx)
 	// Important!  Both cores signal IRQ when an address is read, regardless of
 	// which core actually reads the address.
 
-	for (int i = 0; i < 2; i++)
+	for (int i = 0; s_mixIrqAny && i < 2; i++)
 	{
 		if (Cores[i].IRQEnable && (vc.NextA == Cores[i].IRQA))
 		{
@@ -230,7 +235,7 @@ static __forceinline void UpdateBlockHeader(V_Core& thiscore, uint voiceidx)
 {
 	V_Voice& vc(thiscore.Voices[voiceidx]);
 
-	for (int i = 0; i < 2; i++)
+	for (int i = 0; s_mixIrqAny && i < 2; i++)
 		if (Cores[i].IRQEnable && Cores[i].IRQA == (vc.NextA & 0xFFFF8))
 			SetIrqCall(i);
 
@@ -415,7 +420,7 @@ static __forceinline s32 GetNoiseValues(V_Core& thiscore)
 static __forceinline void spu2M_WriteFast(u32 addr, s16 value)
 {
 	// Fixes some of the oldest hangs in pcsx2's history! :p
-	for (int i = 0; i < 2; i++)
+	for (int i = 0; s_mixIrqAny && i < 2; i++)
 	{
 		if (Cores[i].IRQEnable && Cores[i].IRQA == addr)
 		{
@@ -584,6 +589,8 @@ static __forceinline StereoOut32 MixCore(const uint coreidx, const VoiceMixSet& 
 
 void spu2Mix()
 {
+	s_mixIrqAny = Cores[0].IRQEnable || Cores[1].IRQEnable;
+
 	// Note: Playmode 4 is SPDIF, which overrides other inputs.
 	StereoOut32 InputData[2] =
 		{
