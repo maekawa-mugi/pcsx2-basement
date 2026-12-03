@@ -74,6 +74,20 @@ public:
 		return disabled;
 	}
 
+	// Texel fetches in the SW renderer JIT use VPGATHERDD unless this is true, in which case they are
+	// scalar loads. Default: scalar on CPUs with a slow gather (e.g. the Gather Data Sampling mitigation).
+	// PCSX2_GS_SW_GATHER=0 forces scalar loads, =1 forces gathers. Needs proper testing.
+	static bool SoftwareJitScalarTexelLoads()
+	{
+		static const bool scalar = [] {
+			const char* env = std::getenv("PCSX2_GS_SW_GATHER");
+			if (env && env[0])
+				return env[0] == '0';
+			return g_cpu.hasSlowGather;
+		}();
+		return scalar;
+	}
+
 	GSNewCodeGenerator(void* code, size_t maxsize)
 		: actual(maxsize, code)
 		, hasAVX(g_cpu.vectorISA >= ProcessorFeatures::VectorISA::AVX)

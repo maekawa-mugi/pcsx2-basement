@@ -3616,7 +3616,7 @@ void GSDrawScanlineCodeGenerator::ReadTexelImplYmm(
 		else
 		{
 			AddressReg tex = texInRBX ? rbx : _m_local__gd__tex;
-			if (!m_sel.tlu)
+			if (!m_sel.tlu && !SoftwareJitScalarTexelLoads())
 			{
 #if USING_YMM
 				if (useKMask() && !use_lod && !m_sel.ltf)
