@@ -56,11 +56,21 @@ GSRasterizer::GSRasterizer(GSDrawScanline* ds, int id, int threads)
 	{
 		m_scanline[i] = (i % threads) == id ? 1 : 0;
 	}
+
+	m_next_scanline = static_cast<u16*>(_aligned_malloc(sizeof(u16) * rows, 64));
+	u16 next = 0x7fff;
+	for (int i = rows - 1; i >= 0; i--)
+	{
+		if (m_scanline[i])
+			next = static_cast<u16>(i);
+		m_next_scanline[i] = next;
+	}
 }
 
 GSRasterizer::~GSRasterizer()
 {
 	_aligned_free(m_scanline);
+	_aligned_free(m_next_scanline);
 	_aligned_free(m_edge.buff);
 }
 
@@ -83,22 +93,12 @@ bool GSRasterizer::IsOneOfMyScanlines(int top, int bottom) const
 {
 	pxAssert(top >= 0 && top < 2048 && bottom >= 0 && bottom <= 2048);
 
-	top = top >> m_thread_height;
-	bottom = (bottom + (1 << m_thread_height) - 1) >> m_thread_height;
+	// One table lookup instead of walking the stripes: some stripe in [first, end) is ours iff the next
+	// stripe of ours at or after `first` lies before `end`.
+	const int first = top >> m_thread_height;
+	const int end = (bottom + (1 << m_thread_height) - 1) >> m_thread_height;
 
-	// Any m_threads consecutive stripes include one of ours.
-	if (bottom - top >= m_threads)
-		return true;
-
-	while (top < bottom)
-	{
-		if (m_scanline[top++])
-		{
-			return true;
-		}
-	}
-
-	return false;
+	return m_next_scanline[first] < end;
 }
 
 int GSRasterizer::FindMyNextScanline(int top) const
@@ -107,8 +107,7 @@ int GSRasterizer::FindMyNextScanline(int top) const
 
 	if (m_scanline[i] == 0)
 	{
-		while (m_scanline[++i] == 0)
-			;
+		i = m_next_scanline[i];
 
 		top = i << m_thread_height;
 	}

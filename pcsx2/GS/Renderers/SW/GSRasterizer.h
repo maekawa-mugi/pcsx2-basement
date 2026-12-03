@@ -70,6 +70,7 @@ protected:
 	int m_threads;
 	int m_thread_height;
 	u8* m_scanline;
+	u16* m_next_scanline = nullptr; // first stripe >= i that belongs to this worker
 	u8 m_scanmsk_value;
 	GSVector4i m_scissor;
 	GSVector4 m_fscissor_x;
