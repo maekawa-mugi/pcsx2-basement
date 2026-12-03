@@ -685,6 +685,19 @@ namespace UpperSoftInline
 												slow.vf[acc ? 32 : 3][lane]);
 										std::printf("  mac fast=%04x exact=%04x status fast=%03x exact=%03x\n", expected.mac[1] & 0xffff,
 											slow.mac[1] & 0xffff, expected.status[2] & 0xfff, slow.status[2] & 0xfff);
+										for (int i = 0; i < 4; i++)
+										{
+											if (expected.mac[i] != slow.mac[i])
+												std::printf("  mac[%d] fast=%08x exact=%08x\n", i, expected.mac[i], slow.mac[i]);
+											if (expected.status[i] != slow.status[i])
+												std::printf("  status[%d] fast=%08x exact=%08x\n", i, expected.status[i], slow.status[i]);
+										}
+										if (expected.accflag != slow.accflag)
+											std::printf("  accflag fast=%02x exact=%02x\n", expected.accflag, slow.accflag);
+										for (int r = 0; r < 35; r++)
+											for (int lane = 0; lane < 4; lane++)
+												if (expected.vf[r][lane] != slow.vf[r][lane] && r != (acc ? 32 : 3))
+													std::printf("  vf[%d].%d fast=%08x exact=%08x\n", r, lane, expected.vf[r][lane], slow.vf[r][lane]);
 									}
 								}
 								const struct { Block fn; u32 need; } variants[] = {{hs, 1}, {ho, 2}, {hb, 3}};

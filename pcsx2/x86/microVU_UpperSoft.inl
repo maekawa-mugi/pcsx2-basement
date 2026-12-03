@@ -4031,7 +4031,23 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 	                                   (!switch_mxcsr || switch_native_mxcsr) && _X_Y_Z_W != 0 &&
 	                                   !(_XYZW_SS && op.WritesAcc());
 
-	const bool emit_stackless_prefix = native_path_available && !needs_result_flags && !_XYZW_SS;
+	// k-mask hosts can also publish MAC/status from the stackless success path: the result commits with no
+	// zero/overflow/underflow lane other than exact zeros, so the flags are the result signs plus the zero
+	// lanes (the register tier does the same from its own masks). Katamari's MADDs nearly all need flags and
+	// used to skip the stackless tier. PCSX2_VU_NO_SLFLAGS=1 turns it off. Needs proper testing in games.
+	static const bool s_no_stackless_flags = [] {
+		const char* env = std::getenv("PCSX2_VU_NO_SLFLAGS");
+		return env && env[0] == '1';
+	}();
+	const bool stackless_with_flags = needs_result_flags && x86Emitter::avx512.HasCore() &&
+	                                  !use_identity_stackless_madd && !s_no_stackless_flags;
+	static const bool s_no_stackless_gap = [] {
+		const char* env = std::getenv("PCSX2_VU_NO_SLGAP");
+		return env && env[0] == '1';
+	}();
+	const bool stackless_discard_far_term = !s_no_stackless_gap;
+	const bool emit_stackless_prefix = native_path_available && !_XYZW_SS &&
+	                                   (!needs_result_flags || stackless_with_flags);
 	// Keep allocator-owned temporaries reserved for the shared fallback so a common-path
 	// success cannot skip spill/writeback code already reflected in regalloc state. AVX-512
 	// instead moves transient predicates into k registers and constants into XMM16+.
@@ -4187,11 +4203,23 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		std::optional<xForwardJump32> stackless_acc_input_failed;
 		std::optional<xForwardJump32> stackless_difference_failed;
 		std::optional<xForwardJump32> stackless_result_failed;
+		std::optional<xForwardJump32> stackless_zero_result_failed;
+		std::optional<xForwardJump32> stackless_product_underflow_failed;
+		std::optional<xForwardJump32> stackless_product_range_failed;
 		// SF-09: with k-masks, the product underflow guard and the ACC input guard are adjacent and
 		// share one fallback target, so combine them into one predicate and one branch. Only safe
 		// operations (a sign flip, a copy, an AND) sit between them. Needs proper testing.
 		// SF-09 (cont.): the same for the flush-to-zero exponent guard and the exponent-gap guard.
-		const bool defer_exponent_guard = use_avx512_stackless_masks && flush_to_zero;
+		// k-mask hosts check the finished sum instead of rejecting every term above exponent 253: a term at
+		// E=254 is an ordinary host float, and a sum or product that leaves the host range saturates to
+		// FLT_MAX (round toward zero), which is rejected after the add. Katamari's large constants (E=254) used to
+		// fail ~180M MADD attempts. PCSX2_VU_NO_SLRANGE=1 restores the pre-check. Needs proper testing.
+		static const bool s_no_stackless_post_range = [] {
+			const char* env = std::getenv("PCSX2_VU_NO_SLRANGE");
+			return env && env[0] == '1';
+		}();
+		const bool post_range_check = use_avx512_stackless_masks && flush_to_zero && !s_no_stackless_post_range;
+		const bool defer_exponent_guard = use_avx512_stackless_masks && flush_to_zero && !post_range_check;
 		const bool defer_product_guard = use_avx512_stackless_masks && !flush_to_zero &&
 			!use_identity_stackless_madd && !accumulator_nonextended;
 		if (!use_identity_stackless_madd)
@@ -4297,6 +4325,44 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 					stackless_product_failed.emplace(use_avx512_stackless_masks ? Jcc_NotCarry : Jcc_NotZero);
 			}
 		}
+		if (post_range_check)
+		{
+			// A product at FLT_MAX or beyond saturated (round toward zero) and cannot be told from E=254 in
+			// the sum; the exact path owns PS2's +-max and the overflow flags.
+			xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
+			xVPCMPD(k2, native_work, ptr128[s_vu_soft_max_finite], 5);
+			xKTESTW(k2, k4);
+			stackless_product_range_failed.emplace(Jcc_NotZero);
+		}
+		if (stackless_with_flags)
+		{
+			// A product that is zero although neither input is a PS2 zero underflowed (host FTZ hides it):
+			// MAC/status need U for it, so it goes to the register tier.
+			xPAND(native_work, source, ptr128[s_vu_soft_exp_field]);
+			xVPCMPD(k5, native_work, xmm16, 0);
+			xPAND(native_invalid, native_operand, ptr128[s_vu_soft_exp_field]);
+			xVPCMPD(k2, native_invalid, xmm16, 0);
+			xKORW(k5, k5, k2);
+			xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
+			xVPCMPD(k2, native_work, xmm16, 0);
+			xKANDNW(k2, k5, k2);
+			xKTESTW(k2, k4);
+			stackless_product_underflow_failed.emplace(Jcc_NotZero);
+		}
+		if (stackless_with_flags && needs_status_flags)
+		{
+			// Multiply-stage Z/S for the sticky status, kept in r9d (see the register tier).
+			xMOVMSKPS(eax, native_product);
+			xAND(eax, s_vu_soft_lane_mask[_X_Y_Z_W]);
+			xXOR(r9d, r9d);
+			xTEST(eax, eax);
+			xSETNZ(r9b);
+			xSHL(r9d, 1);
+			xKTESTW(k1, k4); // product-zero lanes among the active ones (k1 also covers inactive lanes)
+			xSETNZ(al);
+			xMOVZX(eax, al);
+			xOR(r9d, eax);
+		}
 		if (op.IsKind(VuUpperFmacSoftKind::Msub))
 			xPXOR(native_product, ptr128[s_vu_soft_sign]);
 
@@ -4305,6 +4371,8 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		else
 			xMOVAPS(native_operand, accumulator);
 		xPAND(native_work, native_operand, ptr128[s_vu_soft_exp_field]);
+		if (stackless_with_flags)
+			xVPCMPD(k6, native_work, xmm16, 0); // ACC is a PS2 zero (E=0)
 		if (!accumulator_nonextended)
 		{
 			if (use_avx512_stackless_masks)
@@ -4329,7 +4397,7 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			xVPBLENDMD(native_invalid, native_invalid, native_work, k1);
 		else
 			xPBLEND.VB(native_invalid, native_invalid, native_work, native_power);
-		if (flush_to_zero)
+		if (flush_to_zero && !post_range_check)
 		{
 			// With both terms at exponent 253 or below, their sum cannot reach
 			// exponent 255. Prove that before the add so its result needs no
@@ -4357,20 +4425,37 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		xPSUB.D(native_work, native_invalid);
 		xPSRA.D(native_work, 23);
 		xPABS.D(native_power, native_work);
-		if (use_avx512_stackless_masks)
+		if (use_avx512_stackless_masks && stackless_discard_far_term)
 		{
-			xVPCMPD(k2, native_power, ptr128[s_vu_soft_exp_24], 6);
+			// Gaps above 24 discard the smaller term (shift count 32), exactly as the register tier does.
+			// Before this the whole attempt failed and the register tier redid it: ~half of Katamari's
+			// MADD attempts. PCSX2_VU_NO_SLGAP=1 restores the failure. Needs proper testing.
 			if (defer_exponent_guard)
-				xKORTESTW(k5, k2); // ZF = no exponent-above-253 lane and no gap-above-24 lane
-			else
-				xKTESTW(k2, k2);
+			{
+				xKORTESTW(k5, k5); // ZF = no exponent-above-253 lane
+				stackless_difference_failed.emplace(Jcc_NotZero);
+			}
+			xVPCMPD(k2, native_power, ptr128[s_vu_soft_exp_24], 6);
+			xMOVAPS(native_invalid, ptr128[s_vu_soft_exp_33]);
+			xVPBLENDMD(native_power, native_power, native_invalid, k2);
 		}
 		else
 		{
-			xPCMP.GTD(native_invalid, native_power, ptr128[s_vu_soft_exp_24]);
-			xPTEST(native_invalid, native_invalid);
+			if (use_avx512_stackless_masks)
+			{
+				xVPCMPD(k2, native_power, ptr128[s_vu_soft_exp_24], 6);
+				if (defer_exponent_guard)
+					xKORTESTW(k5, k2); // ZF = no exponent-above-253 lane and no gap-above-24 lane
+				else
+					xKTESTW(k2, k2);
+			}
+			else
+			{
+				xPCMP.GTD(native_invalid, native_power, ptr128[s_vu_soft_exp_24]);
+				xPTEST(native_invalid, native_invalid);
+			}
+			stackless_difference_failed.emplace(Jcc_NotZero);
 		}
-		stackless_difference_failed.emplace(Jcc_NotZero);
 		xPSUB.D(native_power, ptr128[s_vu_soft_one]);
 		xPMAX.SD(native_power, ptr128[s_vu_soft_zero]);
 		if (use_avx512_stackless_masks)
@@ -4427,9 +4512,35 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			}
 			stackless_result_failed.emplace(use_avx512_stackless_masks ? Jcc_NotCarry : Jcc_NotZero);
 		}
+		if (post_range_check)
+		{
+			xPAND(native_work, native_product, ptr128[s_vu_soft_abs]);
+			xVPCMPD(k2, native_work, ptr128[s_vu_soft_max_finite], 5); // >= FLT_MAX: round-toward-zero saturates an overflow to FLT_MAX, so it cannot be told from a result that really is E=254, mantissa all ones
+			xKTESTW(k2, k4);
+			stackless_result_failed.emplace(Jcc_NotZero);
+		}
+		if (stackless_with_flags)
+		{
+			// A zero result is only trusted when both terms were zero. Anything else (a flushed denormal,
+			// an underflow, an exact cancellation) needs MAC U/Z and the exact sign rules, so it goes to the
+			// register tier like it did before flags were supported here.
+			xVPTESTNMD(k2, native_product, ptr128[s_vu_soft_abs]);
+			xKANDW(k3, k1, k6);
+			xKANDNW(k2, k3, k2);
+			xKTESTW(k2, k4); // ZF = no unexplained zero lane among the active ones
+			stackless_zero_result_failed.emplace(Jcc_NotZero);
+		}
 		if (switch_native_mxcsr)
 			xLDMXCSR(ptr32[mVU.index == 0 ? &EmuConfig.Cpu.VU0FPCR.bitmask : &EmuConfig.Cpu.VU1FPCR.bitmask]);
 		mVUemitUpperInlineCommitResult(mVU, destination, native_product);
+		if (stackless_with_flags)
+		{
+			// Result signs and exact-zero lanes -> MAC/status through the shared table writeback.
+			xVPTESTNMD(k2, native_product, ptr128[s_vu_soft_abs]);
+			xMOVMSKPS(eax, native_product);
+			xKMOVW(edx, k2);
+			mVUemitSoftFastFlagWriteback(mVU, op, true, false, r9d, nullptr);
+		}
 		// The entry guard proved the active ACC overflow bits clear, and the
 		// accepted result cannot set them. Inactive masked bits remain untouched.
 		mVUemitSoftProfileCount(AVX512Profile::VuMaddStacklessDone);
@@ -4437,6 +4548,66 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 		// slow path from here on.
 		cold_tail.emplace(mVU, "madd_after_stackless");
 
+		if (AVX512Profile::Enabled())
+		{
+			// Per-reason counting: each failure target counts itself, then jumps to the shared tail.
+			std::vector<xForwardJump8> to_tail;
+			const auto count_reason = [&](AVX512Profile::SoftCounter counter) {
+				mVUemitSoftProfileCount(counter);
+				to_tail.emplace_back();
+			};
+			stackless_acc_overflow_failed.SetTarget();
+			count_reason(AVX512Profile::VuMaddSlFailAccOverflow);
+			if (stackless_input_failed.has_value())
+			{
+				stackless_input_failed->SetTarget();
+				count_reason(AVX512Profile::VuMaddSlFailInput);
+			}
+			if (stackless_product_failed.has_value())
+			{
+				stackless_product_failed->SetTarget();
+				count_reason(AVX512Profile::VuMaddSlFailProduct);
+			}
+			if (stackless_booth_product_failed.has_value())
+			{
+				stackless_booth_product_failed->SetTarget();
+				count_reason(AVX512Profile::VuMaddSlFailBoothProduct);
+			}
+			if (stackless_acc_input_failed.has_value())
+			{
+				stackless_acc_input_failed->SetTarget();
+				count_reason(AVX512Profile::VuMaddSlFailAccInput);
+			}
+			if (stackless_difference_failed.has_value())
+			{
+				stackless_difference_failed->SetTarget();
+				count_reason(AVX512Profile::VuMaddSlFailDifference);
+			}
+			if (stackless_result_failed.has_value())
+			{
+				stackless_result_failed->SetTarget();
+				mVUemitSoftProfileCount(AVX512Profile::VuMaddSlFailResult);
+			}
+			if (stackless_zero_result_failed.has_value())
+			{
+				stackless_zero_result_failed->SetTarget();
+				mVUemitSoftProfileCount(AVX512Profile::VuMaddSlFailResult);
+			}
+			if (stackless_product_underflow_failed.has_value())
+			{
+				stackless_product_underflow_failed->SetTarget();
+				mVUemitSoftProfileCount(AVX512Profile::VuMaddSlFailProduct);
+			}
+			if (stackless_product_range_failed.has_value())
+			{
+				stackless_product_range_failed->SetTarget();
+				mVUemitSoftProfileCount(AVX512Profile::VuMaddSlFailProduct);
+			}
+			for (xForwardJump8& jump : to_tail)
+				jump.SetTarget();
+		}
+		else
+		{
 		stackless_acc_overflow_failed.SetTarget();
 		if (stackless_input_failed.has_value())
 			stackless_input_failed->SetTarget();
@@ -4450,6 +4621,13 @@ static void mVUemitUpperInlineMaddExactResult(microVU& mVU, VuUpperFmacSoftDescr
 			stackless_difference_failed->SetTarget();
 		if (stackless_result_failed.has_value())
 			stackless_result_failed->SetTarget();
+		if (stackless_zero_result_failed.has_value())
+			stackless_zero_result_failed->SetTarget();
+		if (stackless_product_underflow_failed.has_value())
+			stackless_product_underflow_failed->SetTarget();
+		if (stackless_product_range_failed.has_value())
+			stackless_product_range_failed->SetTarget();
+		}
 		if (switch_native_mxcsr)
 			xLDMXCSR(ptr32[mVU.index == 0 ? &EmuConfig.Cpu.VU0FPCR.bitmask : &EmuConfig.Cpu.VU1FPCR.bitmask]);
 	}
