@@ -296,6 +296,8 @@ bool SaveStateBase::FreezeInternals(Error* error)
 
 	okay = okay && handleFreeze(); //file handles
 
+	okay = okay && forkExtFreeze(); // fork-only data, kept after everything the upstream format contains
+
 	return okay;
 }
 

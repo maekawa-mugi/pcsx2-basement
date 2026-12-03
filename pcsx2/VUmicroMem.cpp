@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "Common.h"
+#include <cstring>
 #include "VUmicro.h"
 #include "MTVU.h"
 
@@ -53,6 +54,19 @@ void vuMemReset()
 	VU1.VI[0].UL = 0;
 }
 
+static bool PeekStateTag(const std::vector<u8>& mem, size_t pos, const char* tag)
+{
+	char tagspace[32] = {};
+	std::strncpy(tagspace, tag, sizeof(tagspace) - 1);
+	return mem.size() >= pos + sizeof(tagspace) && std::memcmp(&mem[pos], tagspace, sizeof(tagspace)) == 0;
+}
+
+// Savestate compatibility with upstream PCSX2: the accflag of both VUs is not part of the upstream
+// format, so it is stored in a trailer after everything upstream reads (forkExtFreeze). States written
+// by older builds of this fork carried it inline here; those are detected by length when loading.
+// Needs proper testing with real states from both directions.
+static bool s_loaded_legacy_accflag = false;
+
 bool SaveStateBase::vuMicroFreeze()
 {
 	if(IsSaving())
@@ -60,6 +74,51 @@ bool SaveStateBase::vuMicroFreeze()
 
 	if (!FreezeTag("vuMicroRegs"))
 		return false;
+
+	bool legacy_accflag = false;
+	s_loaded_legacy_accflag = false;
+	if (IsLoading())
+	{
+		// Length of the upstream-format block (this body plus the two 96-byte JIT entry states).
+		static const size_t s_block_len = [] {
+			VmStateBuffer tmp;
+			memSavingState scratch(tmp);
+			scratch.vuMicroFreezeBody(false);
+			scratch.vuJITFreeze();
+			return tmp.size();
+		}();
+		const size_t pos = static_cast<size_t>(m_idx) + s_block_len;
+		if (!PeekStateTag(m_memory, pos, "VIF0dma") && PeekStateTag(m_memory, pos + 2 * sizeof(u32), "VIF0dma"))
+			legacy_accflag = s_loaded_legacy_accflag = true;
+	}
+
+	vuMicroFreezeBody(legacy_accflag);
+	return IsOkay();
+}
+
+bool SaveStateBase::forkExtFreeze()
+{
+	static constexpr const char* tag = "PCSX2-AVX512-Ext1";
+	if (IsLoading())
+	{
+		if (!PeekStateTag(m_memory, static_cast<size_t>(m_idx), tag))
+		{
+			// An upstream state, or one from before the trailer existed.
+			if (!s_loaded_legacy_accflag)
+				VU0.accflag = VU1.accflag = 0;
+			return true;
+		}
+	}
+
+	if (!FreezeTag(tag))
+		return false;
+	Freeze(VU0.accflag);
+	Freeze(VU1.accflag);
+	return IsOkay();
+}
+
+void SaveStateBase::vuMicroFreezeBody(bool legacy_accflag)
+{
 
 	// VU0 state information
 
@@ -84,7 +143,8 @@ bool SaveStateBase::vuMicroFreeze()
 	Freeze(VU0.micro_statusflags);
 	Freeze(VU0.macflag);
 	Freeze(VU0.statusflag);
-	Freeze(VU0.accflag);
+	if (legacy_accflag)
+		Freeze(VU0.accflag);
 	Freeze(VU0.clipflag);
 	Freeze(VU0.nextBlockCycles);
 	Freeze(VU0.VIBackupCycles);
@@ -124,7 +184,8 @@ bool SaveStateBase::vuMicroFreeze()
 	Freeze(VU1.micro_statusflags);
 	Freeze(VU1.macflag);
 	Freeze(VU1.statusflag);
-	Freeze(VU1.accflag);
+	if (legacy_accflag)
+		Freeze(VU1.accflag);
 	Freeze(VU1.clipflag);
 	Freeze(VU1.nextBlockCycles);
 	Freeze(VU1.xgkickaddr);
@@ -148,5 +209,4 @@ bool SaveStateBase::vuMicroFreeze()
 	Freeze(VU1.ialuwritepos);
 	Freeze(VU1.ialucount);
 
-	return IsOkay();
 }

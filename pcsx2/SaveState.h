@@ -197,6 +197,8 @@ protected:
 	bool rcntFreeze();
 	bool memFreeze(Error* error);
 	bool vuMicroFreeze();
+	void vuMicroFreezeBody(bool legacy_accflag);
+	bool forkExtFreeze();
 	bool vuJITFreeze();
 	bool vif0Freeze();
 	bool vif1Freeze();
