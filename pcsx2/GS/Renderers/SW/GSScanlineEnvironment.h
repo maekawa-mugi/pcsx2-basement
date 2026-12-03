@@ -281,6 +281,8 @@ struct alignas(64) GSScanlineConstantData256B
 	alignas(64) u8 m_wp_bmask[2][64] = {};
 	// GS-18: PDEP masks that spread the 8 pixel mask bits straight to dword (psm 0) / byte (psm 1) write masks.
 	alignas(16) u64 m_wp_pdep[2] = {0x3333ull, 0x0011001100110011ull};
+	// PEXT masks that pull the 8 pixel bits out of the two-bits-per-pixel test mask (first / second half).
+	alignas(8) u32 m_wp_pext[2] = {0x00550055u, 0x55005500u};
 	// PSHUFB controls (identical in both 128-bit lanes). m_rgba_shuf orders PACKUSWB(c0, c1)
 	// (R0 B0 R1 B1 .. | G0 A0 G1 A1 ..) as RGBA pixels; m_clamp16_shuf zero-extends the low 8 bytes to words.
 	alignas(32) u8 m_rgba_shuf[32] = {};

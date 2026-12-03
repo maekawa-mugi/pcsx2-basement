@@ -3254,11 +3254,13 @@ void GSDrawScanlineCodeGenerator::ReadPixel(const XYm& dst, const XYm& tmp, cons
 #else
 	if (hasAVX512)
 	{
-		// Eight dwords live at qwords 0,2,4,6 of the 64-byte span: masked load (only those qwords are
-		// touched, so no new overread) + compress into the low YMM. Needs proper testing.
-		const Xbyak::Zmm dstZ(dst.getIdx());
-		actual.vmovdqu64(dstZ | Xbyak::Opmask(6) | actual.T_z, ptr[base]);
-		actual.vpcompressq(dstZ | Xbyak::Opmask(6) | actual.T_z, dstZ);
+		// Two 256-bit loads and one unpack/permute instead of a 512-bit masked load + VPCOMPRESSQ: any
+		// 512-bit op in the JIT makes Intel cores drop vector port 1 for every 256-bit op, which cost ~6%
+		// of the whole draw loop in MGS2 (measured on Tiger Lake). The pixels are qwords 0,2,4,6 of the span.
+		actual.vmovdqu(dst, ptr[base]);
+		actual.vmovdqu(tmp, ptr[base + 32]);
+		actual.vpunpcklqdq(dst, dst, tmp);
+		actual.vpermq(dst, dst, 0xD8);
 		return;
 	}
 	Xmm dstXmm = Xmm(dst.getIdx());
@@ -3274,28 +3276,41 @@ void GSDrawScanlineCodeGenerator::ReadPixel(const XYm& dst, const XYm& tmp, cons
 #if USING_YMM
 void GSDrawScanlineCodeGenerator::WritePixelK(const XYm& src_, const AddressReg& addr, const Xbyak::Opmask& kpix, int psm)
 {
-	// Pixel mask (one bit per pixel) -> per-pixel dword mask -> moved to the same dword slots as the data
-	// -> byte mask limited to the bytes actually written (24-bit pixels skip the top byte). Needs proper testing.
+	actual.kmovd(eax, kpix);
+	WritePixelMaskedEAX(src_, addr, psm);
+}
+
+// eax = 8-bit pixel mask. Pixel mask (one bit per pixel) -> per-pixel dword mask -> moved to the same dword
+// slots as the data -> byte mask limited to the bytes actually written (24-bit pixels skip the top byte).
+// The 64-byte span is written as two 256-bit masked stores: no 512-bit instruction anywhere (see ReadPixel).
+// Needs proper testing.
+void GSDrawScanlineCodeGenerator::WritePixelMaskedEAX(const XYm& src_, const AddressReg& addr, int psm)
+{
 	RegExp base = _m_local__gd__vm + addr * 2;
-	const Xbyak::Zmm data(src_.getIdx()), index(30);
-	const Xbyak::Opmask k(1);
-	// Spread the pixel bits to the write mask with PDEP instead of vpmovm2d + vpermd + vptestmb (GS-18/19, needs proper testing).
-	actual.vmovdqa64(index, ptr[_m_const + offsetof(GSScanlineConstantData256B, m_wp_dwords)]);
-	actual.vpermd(data, index, data);
+	const Xbyak::Ymm data(src_.getIdx()), lo_index(30), hi(31);
+	const Xbyak::Opmask klo(1), khi(7);
+	actual.vmovdqa64(hi, ptr[_m_const + offsetof(GSScanlineConstantData256B, m_wp_dwords) + 32]);
+	actual.vpermd(hi, hi, data);
+	actual.vmovdqa64(lo_index, ptr[_m_const + offsetof(GSScanlineConstantData256B, m_wp_dwords)]);
+	actual.vpermd(data, lo_index, data);
 	if (psm == 0)
 	{
-		actual.kmovd(eax, kpix);
 		actual.pdep(eax, eax, ptr[_m_const + offsetof(GSScanlineConstantData256B, m_wp_pdep)]);
-		actual.kmovw(k, eax);
-		actual.vmovdqu32(ptr[base] | k, data);
+		actual.kmovd(klo, eax);
+		actual.shr(eax, 8);
+		actual.kmovd(khi, eax);
+		actual.vmovdqu32(ptr[base] | klo, data);
+		actual.vmovdqu32(ptr[base + 32] | khi, hi);
 	}
 	else
 	{
-		actual.kmovd(eax, kpix);
 		actual.pdep(rax, rax, ptr[_m_const + offsetof(GSScanlineConstantData256B, m_wp_pdep) + 8]);
 		actual.imul(rax, rax, 7);
-		actual.kmovq(k, rax);
-		actual.vmovdqu8(ptr[base] | k, data);
+		actual.kmovd(klo, eax);
+		actual.shr(rax, 32);
+		actual.kmovd(khi, eax);
+		actual.vmovdqu8(ptr[base] | klo, data);
+		actual.vmovdqu8(ptr[base + 32] | khi, hi);
 	}
 }
 #endif
@@ -3318,19 +3333,11 @@ void GSDrawScanlineCodeGenerator::WritePixel(const XYm& src_, const AddressReg& 
 #if USING_YMM
 	if (hasAVX512 && !m_sel.notest && psm < 2)
 	{
-		// One byte-masked store instead of a test + branch + store per pixel (or pixel pair).
-		// Pixels outside fzm are skipped; for the fast (rfb) case they hold fd anyway.
-		// Needs proper testing on more dumps.
-		const Xbyak::Zmm data(src_.getIdx()), bytes(31), index(30);
-		const Xbyak::Opmask k(1);
-		actual.kmovd(k, mask);
-		actual.vpmovm2b(bytes, k);
-		actual.vmovdqa64(index, ptr[_m_const + offsetof(GSScanlineConstantData256B, m_wp_bytes) + (fz * 2 + psm) * 64]);
-		actual.vpermb(bytes, index, bytes);
-		actual.vpmovb2m(k, bytes);
-		actual.vmovdqa64(index, ptr[_m_const + offsetof(GSScanlineConstantData256B, m_wp_dwords)]);
-		actual.vpermd(data, index, data);
-		actual.vmovdqu8(ptr[base] | k, data);
+		// One masked store instead of a test + branch + store per pixel (or pixel pair). The mask holds two
+		// bits per pixel (0,2,4,6 and 16,18,20,22, shifted by 8 for the second half): PEXT them into a pixel
+		// mask and share the 256-bit masked stores of WritePixelK. Needs proper testing on more dumps.
+		actual.pext(eax, mask, ptr[_m_const + offsetof(GSScanlineConstantData256B, m_wp_pext) + fz * 4]);
+		WritePixelMaskedEAX(src_, addr, psm);
 		return;
 	}
 #endif

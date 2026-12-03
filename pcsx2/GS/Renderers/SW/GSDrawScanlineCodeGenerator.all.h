@@ -115,6 +115,7 @@ private:
 	const Ymm clut_lo{28}, clut_hi{29}; // Read-only across the generated scanline loop.
 	void alltrueK();
 	void WritePixelK(const XYm& src_, const AddressReg& addr, const Xbyak::Opmask& kpix, int psm);
+	void WritePixelMaskedEAX(const XYm& src_, const AddressReg& addr, int psm);
 #endif
 	void blend(const XYm& a, const XYm& b, const XYm& mask);
 	void blendr(const XYm& b, const XYm& a, const XYm& mask);
