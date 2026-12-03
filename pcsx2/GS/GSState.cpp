@@ -5867,7 +5867,8 @@ __forceinline void GSState::VertexKick(u32 skip)
 	u32 next = vtx_buff.next;
 	u32 xy_tail = vtx_buff.xy_tail;
 
-	if (GSIsHardwareRenderer() && GSLocalMemory::m_psm[m_context->ZBUF.PSM].bpp == 32)
+	// The option is off by default: test it first so the usual vertex does not walk m_context -> ZBUF -> m_psm.
+	if (GSConfig.UserHacks_Limit24BitDepth != GSLimit24BitDepth::Disabled && GSIsHardwareRenderer() && GSLocalMemory::m_psm[m_context->ZBUF.PSM].bpp == 32)
 	{
 		if (GSConfig.UserHacks_Limit24BitDepth == GSLimit24BitDepth::PrioritizeUpper)
 			m_v.XYZ.Z = ((m_v.XYZ.Z >> 8) & ~0xFF) | (m_v.XYZ.Z & 0xFF);
