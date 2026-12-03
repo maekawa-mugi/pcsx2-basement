@@ -81,7 +81,13 @@ struct alignas(16) tIPU_BP {
 	__fi void Advance(uint bits)
 	{
 		FillBuffer(bits);
+		AdvanceFilled(bits);
+	}
 
+	// EXT-IPU-02: Advance() for callers whose FillBuffer(bits) just succeeded, so the second
+	// FillBuffer inside Advance() would be a no-op. Needs proper testing.
+	__fi void AdvanceFilled(uint bits)
+	{
 		BP += bits;
 		pxAssume( BP <= 256 );
 

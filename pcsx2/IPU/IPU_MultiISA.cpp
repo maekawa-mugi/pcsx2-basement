@@ -144,7 +144,7 @@ __ri static u8 getBits64(u8 *address, bool advance)
 		*(u64*)address = *(u64*)readpos;
 	}
 
-	if (advance) g_BP.Advance(64);
+	if (advance) g_BP.AdvanceFilled(64);
 
 	return 1;
 }
@@ -170,7 +170,7 @@ __ri static u8 getBits32(u8 *address, bool advance)
 		*(u32*)address = *(u32*)readpos;
 	}
 
-	if (advance) g_BP.Advance(32);
+	if (advance) g_BP.AdvanceFilled(32);
 
 	return 1;
 }
@@ -191,7 +191,7 @@ __ri static u8 getBits8(u8 *address, bool advance)
 		*(u8*)address = *(u8*)readpos;
 	}
 
-	if (advance) g_BP.Advance(8);
+	if (advance) g_BP.AdvanceFilled(8);
 
 	return 1;
 }
