@@ -444,15 +444,6 @@ void GSDrawScanlineCodeGenerator::Generate()
 
 	mov(_m_local__gd, _rip_local(gd));
 
-#if USING_YMM
-	if (hasAVX512)
-	{
-		// k6 = 0x55: the even qwords of a 64-byte span, used by ReadPixel's masked load + compress.
-		mov(eax, 0x55);
-		actual.kmovw(Xbyak::Opmask(6), eax);
-	}
-#endif
-
 	if (need_clut)
 	{
 		mov(_m_local__gd__clut, _rip_global(clut));
