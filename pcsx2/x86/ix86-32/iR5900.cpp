@@ -317,7 +317,12 @@ void _eeMoveGPRtoR(const xRegister32& to, int fromgpr, bool allow_preload)
 		if (allow_preload && x86reg < 0 && xmmreg < 0)
 		{
 			if (EEINST_XMMUSEDTEST(fromgpr))
-				xmmreg = _allocGPRtoXMMreg(fromgpr, MODE_READ);
+			{
+				// Only the low 32/64 bits are needed here, so do not preload the whole register into an XMM: the
+				// 16-byte load usually follows the 8-byte store that flushed it at the end of the previous block
+				// and cannot be store-forwarded (about 12 cycles, on the address path of loads and stores).
+				// The scalar load below forwards. Needs proper testing.
+			}
 			else if (EEINST_USEDTEST(fromgpr))
 				x86reg = _allocX86reg(X86TYPE_GPR, fromgpr, MODE_READ);
 		}
@@ -345,7 +350,12 @@ void _eeMoveGPRtoR(const xRegister64& to, int fromgpr, bool allow_preload)
 		if (allow_preload && x86reg < 0 && xmmreg < 0)
 		{
 			if (EEINST_XMMUSEDTEST(fromgpr))
-				xmmreg = _allocGPRtoXMMreg(fromgpr, MODE_READ);
+			{
+				// Only the low 32/64 bits are needed here, so do not preload the whole register into an XMM: the
+				// 16-byte load usually follows the 8-byte store that flushed it at the end of the previous block
+				// and cannot be store-forwarded (about 12 cycles, on the address path of loads and stores).
+				// The scalar load below forwards. Needs proper testing.
+			}
 			else if (EEINST_USEDTEST(fromgpr))
 				x86reg = _allocX86reg(X86TYPE_GPR, fromgpr, MODE_READ);
 		}
@@ -371,7 +381,12 @@ void _eeMoveGPRtoM(uptr to, int fromgpr)
 		if (x86reg < 0 && xmmreg < 0)
 		{
 			if (EEINST_XMMUSEDTEST(fromgpr))
-				xmmreg = _allocGPRtoXMMreg(fromgpr, MODE_READ);
+			{
+				// Only the low 32/64 bits are needed here, so do not preload the whole register into an XMM: the
+				// 16-byte load usually follows the 8-byte store that flushed it at the end of the previous block
+				// and cannot be store-forwarded (about 12 cycles, on the address path of loads and stores).
+				// The scalar load below forwards. Needs proper testing.
+			}
 			else if (EEINST_USEDTEST(fromgpr))
 				x86reg = _allocX86reg(X86TYPE_GPR, fromgpr, MODE_READ);
 		}
