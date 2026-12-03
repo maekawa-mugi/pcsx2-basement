@@ -62,6 +62,8 @@ output += [function(ee, "fpuEmitSoftMulFast")]
 output += ["static int s_harness_xmm_temp = 0;\n"
            "static int _allocTempXMMreg(XMMSSEType) { return 14 + (s_harness_xmm_temp++ & 1); }\n"
            "static void _freeXMMreg(int) {}\n"]
+# The add fast path looks the guard-bit masks up in the table FPU_ADD_SUB uses.
+output += [ee[ee.index("struct FpuAddSubMasks"):ee.index("static constexpr FpuAddSubMasks s_fpuAddSubMasks;") + len("static constexpr FpuAddSubMasks s_fpuAddSubMasks;") + 1]]
 output += ["template <bool subtract, bool madd>\n" + function(ee, "fpuEmitSoftAddFast")]
 # microVU block-link flag instance reordering (gprT1/gprT2 as in microVU_Misc.h).
 flags = (root / "pcsx2/x86/microVU_Flags.inl").read_text()

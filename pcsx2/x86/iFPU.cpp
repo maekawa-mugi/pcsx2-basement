@@ -2030,22 +2030,13 @@ static void fpuEmitSoftAddFast(void (*emit_slow_call)())
 	xForwardJG32 slow_a_much_larger;
 	xCMP(ecx, -24);
 	xForwardJL32 slow_b_much_larger;
-	xTEST(ecx, ecx);
-	xForwardJZ8 operands_ready;
-	xForwardJS8 a_smaller;
-	xDEC(ecx);
-	xMOV(r11d, 0xffffffff);
-	xSHL(r11d, cl);
-	xAND(r9d, r11d);
-	xForwardJump8 operands_ready_from_b;
-	a_smaller.SetTarget();
-	xNEG(ecx);
-	xDEC(ecx);
-	xMOV(r11d, 0xffffffff);
-	xSHL(r11d, cl);
-	xAND(r10d, r11d);
-	operands_ready.SetTarget();
-	operands_ready_from_b.SetTarget();
+	// Clear the low |Ea - Eb| - 1 bits of the operand with the smaller exponent. The two masks only depend on
+	// the difference (-24..24 here), so they are looked up (the same tables as FPU_ADD_SUB) instead of choosing
+	// among "equal / a smaller / b smaller" with two data-dependent branches and a shift. Needs proper testing.
+	xADD(ecx, 255);
+	xMOV64(r11, reinterpret_cast<uptr>(&s_fpuAddSubMasks));
+	xAND(r10d, ptr32[xAddressVoid(r11, rcx, 4, offsetof(FpuAddSubMasks, d))]);
+	xAND(r9d, ptr32[xAddressVoid(r11, rcx, 4, offsetof(FpuAddSubMasks, t))]);
 	xMOVDZX(xa, r10d);
 	xMOVDZX(xb, r9d);
 	xVADDSS_RZ(xa, xa, xb);
