@@ -173,6 +173,8 @@ private:
 		const XYm& tmp1, const XYm& tmp2,
 		int pixels,      int mip_offset);
 	void ReadTexelImplLoadTexLOD(int lod, int mip_offset);
+	void ReadTexelImplStoreTexLOD(int mip_offset);
+	void ReadTexelImplLoadTexLODCached(int lane);
 	void ReadTexelImplYmm(
 		const Ymm& d0,   const Ymm& d1,
 		const Ymm& d2s0, const Ymm& d3s1,

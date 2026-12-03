@@ -3534,6 +3534,25 @@ void GSDrawScanlineCodeGenerator::ReadTexelImplLoadTexLOD(int lod, int mip_offse
 	mov(rbx, ptr[texIn + rbx * wordsize + mip_offset]);
 }
 
+#if USING_YMM
+/// Per-pixel LOD: look up the 8 mip level texture pointers once and keep them in the local data, so every
+/// texel read of the vector needs one load instead of the two dependent ones of ReadTexelImplLoadTexLOD.
+/// Destroys: rbx
+void GSDrawScanlineCodeGenerator::ReadTexelImplStoreTexLOD(int mip_offset)
+{
+	for (int j = 0; j < 8; j++)
+	{
+		ReadTexelImplLoadTexLOD(j, mip_offset);
+		mov(ptr[_m_local + offsetof(GSScanlineLocalData, temp.texbase) + j * 8], rbx);
+	}
+}
+
+void GSDrawScanlineCodeGenerator::ReadTexelImplLoadTexLODCached(int lane)
+{
+	mov(rbx, ptr[_m_local + offsetof(GSScanlineLocalData, temp.texbase) + lane * 8]);
+}
+#endif
+
 void GSDrawScanlineCodeGenerator::ReadTexelImplYmm(
 	const Ymm& d0,   const Ymm& d1,
 	const Ymm& d2s0, const Ymm& d3s1,
@@ -3589,15 +3608,19 @@ void GSDrawScanlineCodeGenerator::ReadTexelImplYmm(
 		{
 			texInRBX = true;
 
+			// The pointers depend on the LOD only: compute them once for all the reads of this call.
+			if (i == 0)
+				ReadTexelImplStoreTexLOD(mip_offset);
+
 			vextracti128(xt1, src[i], 1);
 
 			for (int j = 0; j < 4; j++)
 			{
-				ReadTexelImplLoadTexLOD(j, mip_offset);
+				ReadTexelImplLoadTexLODCached(j);
 
 				ReadTexelImpl(xdst, xsrc, j, texInRBX, false);
 
-				ReadTexelImplLoadTexLOD(j + 4, mip_offset);
+				ReadTexelImplLoadTexLODCached(j + 4);
 
 				ReadTexelImpl(xt2, xt1, j, texInRBX, false);
 			}

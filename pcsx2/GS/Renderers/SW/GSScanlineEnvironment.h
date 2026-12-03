@@ -208,6 +208,9 @@ struct alignas(32) GSScanlineLocalData // per prim variables, each thread has it
 		GSVector8i uv_minmax[2];
 		GSVector8i trb, tga;
 		GSVector8i test;
+
+		// per-pixel mip level texture pointers of the scanline JIT (one texel read set computes them once)
+		u64 texbase[8];
 	} temp;
 
 #else
