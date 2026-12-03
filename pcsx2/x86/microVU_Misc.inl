@@ -53,8 +53,12 @@ void mVUsaveReg(const xmm& reg, xAddressVoid ptr, int xyzw, bool modXYZW)
 			xMOVL.PS(ptr64[ptr + 4], reg);
 			break;
 		case 7: // YZW
-			xMOVH.PS(ptr64[ptr + 8], reg);
-			xEXTRACTPS(ptr32[ptr + 4], reg, 1);
+			// The partial-vector cases below that keep one or two lanes (YZW, XZW, XYW, XYZ, XY, ZW) merge the kept
+			// lanes in from memory and write the whole vector: two stores that a later 16-byte VF reload spans
+			// cannot be store-forwarded (about 12 cycles each, 10% of the samples of a COP2 macro block). The
+			// lanes are loaded with 4/8-byte loads, which do forward from earlier partial stores.
+			xINSERTPS(reg, ptr32[ptr], _MM_MK_INSERTPS_NDX(0, 0, 0));
+			xMOVAPS(ptr128[ptr], reg);
 			break;
 		case 9: // XW
 			xMOVSS(ptr32[ptr], reg);
@@ -65,16 +69,16 @@ void mVUsaveReg(const xmm& reg, xAddressVoid ptr, int xyzw, bool modXYZW)
 			xEXTRACTPS(ptr32[ptr + 8], reg, 2);
 			break;
 		case 11: // XZW
-			xMOVSS(ptr32[ptr], reg);
-			xMOVH.PS(ptr64[ptr + 8], reg);
+			xINSERTPS(reg, ptr32[ptr + 4], _MM_MK_INSERTPS_NDX(0, 1, 0));
+			xMOVAPS(ptr128[ptr], reg);
 			break;
 		case 13: // XYW
-			xMOVL.PS(ptr64[ptr], reg);
-			xEXTRACTPS(ptr32[ptr + 12], reg, 3);
+			xINSERTPS(reg, ptr32[ptr + 8], _MM_MK_INSERTPS_NDX(0, 2, 0));
+			xMOVAPS(ptr128[ptr], reg);
 			break;
 		case 14: // XYZ
-			xMOVL.PS(ptr64[ptr], reg);
-			xEXTRACTPS(ptr32[ptr + 8], reg, 2);
+			xINSERTPS(reg, ptr32[ptr + 12], _MM_MK_INSERTPS_NDX(0, 3, 0));
+			xMOVAPS(ptr128[ptr], reg);
 			break;
 		case 4: // Y
 			if (!modXYZW)
@@ -95,10 +99,12 @@ void mVUsaveReg(const xmm& reg, xAddressVoid ptr, int xyzw, bool modXYZW)
 			xMOVSS(ptr32[ptr], reg);
 			break;
 		case 12: // XY
-			xMOVL.PS(ptr64[ptr], reg);
+			xMOVH.PS(reg, ptr64[ptr + 8]);
+			xMOVAPS(ptr128[ptr], reg);
 			break;
 		case 3: // ZW
-			xMOVH.PS(ptr64[ptr + 8], reg);
+			xMOVL.PS(reg, ptr64[ptr]);
+			xMOVAPS(ptr128[ptr], reg);
 			break;
 		default: // XYZW
 			xMOVAPS(ptr128[ptr], reg);
