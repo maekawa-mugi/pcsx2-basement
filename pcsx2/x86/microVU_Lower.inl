@@ -2171,6 +2171,8 @@ mVUop(mVU_ILW)
 
 		analyzeVIreg1(mVU, _Is_, mVUlow.VI_read[0]);
 		analyzeVIreg2(mVU, _It_, mVUlow.VI_write, 4);
+		mVUlow.addrReg = _Is_;
+		mVUlow.addrOff = _Imm11_;
 	}
 	pass2
 	{
@@ -2247,6 +2249,8 @@ mVUop(mVU_ISW)
 		mVUlow.isMemWrite = true;
 		analyzeVIreg1(mVU, _Is_, mVUlow.VI_read[0]);
 		analyzeVIreg1(mVU, _It_, mVUlow.VI_read[1]);
+		mVUlow.addrReg = _Is_;
+		mVUlow.addrOff = _Imm11_;
 	}
 	pass2
 	{
@@ -2345,7 +2349,7 @@ mVUop(mVU_ISWR)
 
 mVUop(mVU_LQ)
 {
-	pass1 { mVUanalyzeLQ(mVU, _Ft_, _Is_, false); }
+	pass1 { mVUanalyzeLQ(mVU, _Ft_, _Is_, false); mVUlow.addrReg = _Is_; mVUlow.addrOff = _Imm11_; }
 	pass2
 	{
 		const std::optional<xAddressVoid> optaddr(EmuConfig.Gamefixes.IbitHack ? std::nullopt : mVUoptimizeConstantAddr(mVU, _Is_, _Imm11_, 0));
@@ -2461,7 +2465,7 @@ mVUop(mVU_LQI)
 
 mVUop(mVU_SQ)
 {
-	pass1 { mVUanalyzeSQ(mVU, _Fs_, _It_, false); }
+	pass1 { mVUanalyzeSQ(mVU, _Fs_, _It_, false); mVUlow.addrReg = _It_; mVUlow.addrOff = _Imm11_; }
 	pass2
 	{
 		const std::optional<xAddressVoid> optptr(EmuConfig.Gamefixes.IbitHack ? std::nullopt : mVUoptimizeConstantAddr(mVU, _It_, _Imm11_, 0));

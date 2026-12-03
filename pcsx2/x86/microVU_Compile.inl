@@ -743,6 +743,68 @@ private:
 	bool m_owner;
 };
 
+// Backward liveness over the first-pass info: a plain integer ALU op whose destination VI is overwritten
+// later in the same block before anything reads it never needs to run (its value was only ever consumed
+// by constant-folded addresses, see mVUoptimizeConstantAddr). Everything is live at block exits, at
+// T/D/M/E-bit and branch instructions, and writes that need a branch backup are never removed.
+// PCSX2_VU_NO_DEADVI=1 disables it. Needs proper testing in games.
+static void mVUeliminateDeadVIWrites(microVU& mVU)
+{
+	static const bool s_disabled = [] {
+		const char* env = std::getenv("PCSX2_VU_NO_DEADVI");
+		return env && env[0] == '1';
+	}();
+	if (s_disabled || EmuConfig.Gamefixes.IbitHack || mVUcount < 2)
+		return;
+
+	const u32 saved_pc = iPC;
+	for (u32 j = 0; j < mVUcount; j++)
+	{
+		iPC = (mVUstartPC + 2 * j) & mVU.progMemMask;
+		if (mVUlow.badBranch || mVUlow.evilBranch)
+		{
+			iPC = saved_pc;
+			return;
+		}
+	}
+
+	u32 live = 0xffff;
+	for (s32 j = static_cast<s32>(mVUcount) - 1; j >= 0; j--)
+	{
+		iPC = (mVUstartPC + 2 * static_cast<u32>(j)) & mVU.progMemMask;
+		if (mVUup.tBit || mVUup.dBit || mVUup.mBit || mVUup.eBit || mVUinfo.isEOB || mVUlow.branch)
+			live = 0xffff;
+
+		microLowerOp& low = mVUlow;
+		if (low.isNOP)
+			continue;
+
+		const u32 w = low.VI_write.reg;
+		if (low.pureVIwrite && w && w < 16 && !low.backupVI)
+		{
+			if (!(live & (1u << w)))
+			{
+				low.isNOP = true; // dead: overwritten before any read
+				continue;
+			}
+			live &= ~(1u << w);
+		}
+
+		for (int k = 0; k < 2; k++)
+		{
+			const microVIreg& read = low.VI_read[k];
+			if (!read.used || !read.reg)
+				continue;
+			// The address base of LQ/SQ/ILW/ISW is not read when the address folds to a constant.
+			if (k == 0 && low.addrReg && read.reg == low.addrReg &&
+				mVUoptimizeConstantAddr(mVU, low.addrReg, low.addrOff, 0).has_value())
+				continue;
+			live |= 1u << (read.reg & 15);
+		}
+	}
+	iPC = saved_pc;
+}
+
 void* mVUcompile(microVU& mVU, u32 startPC, uptr pState)
 {
 	const x86Emitter::PoisonCallClobbersScope poison_call_clobbers_scope;
@@ -910,6 +972,8 @@ void* mVUcompile(microVU& mVU, u32 startPC, uptr pState)
 
 		incPC(1);
 	}
+
+	mVUeliminateDeadVIWrites(mVU);
 
 	// Fix up vi15 const info for propagation through blocks
 	mVUregs.vi15 = (doConstProp && mVUconstReg[15].isValid) ? (u16)mVUconstReg[15].regValue : 0;

@@ -217,6 +217,7 @@ __fi void mVUanalyzeIALU1(mV, int Id, int Is, int It)
 	analyzeVIreg1(mVU, Is, mVUlow.VI_read[0]);
 	analyzeVIreg1(mVU, It, mVUlow.VI_read[1]);
 	analyzeVIreg2(mVU, Id, mVUlow.VI_write, 1);
+	mVUlow.pureVIwrite = !EmuConfig.Gamefixes.IbitHack;
 }
 
 __fi void mVUanalyzeIALU2(mV, int Is, int It)
@@ -225,6 +226,7 @@ __fi void mVUanalyzeIALU2(mV, int Is, int It)
 		mVUlow.isNOP = 1;
 	analyzeVIreg1(mVU, Is, mVUlow.VI_read[0]);
 	analyzeVIreg2(mVU, It, mVUlow.VI_write, 1);
+	mVUlow.pureVIwrite = !EmuConfig.Gamefixes.IbitHack;
 }
 
 __fi void mVUanalyzeIADDI(mV, int Is, int It, s16 imm)

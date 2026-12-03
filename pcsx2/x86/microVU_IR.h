@@ -151,6 +151,9 @@ struct microLowerOp
 	bool readFlags;  // Current Instruction reads Status, Mac, or Clip flags
 	bool isMemWrite; // Current Instruction writes to VU memory
 	bool isKick;     // Op is a kick so don't count kick cycles
+	bool pureVIwrite; // Plain integer ALU op whose only effect is writing VI_write (candidate for dead-write removal)
+	u8   addrReg;    // LQ/SQ/ILW/ISW: VI register used as the address base (0 = none)
+	s16  addrOff;    // ... and its immediate offset
 };
 
 struct microFlagInst
