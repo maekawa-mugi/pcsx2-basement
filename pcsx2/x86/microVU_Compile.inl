@@ -697,14 +697,14 @@ static void mvuPreloadRegisters(microVU& mVU, u32 endCount)
 class mVUDataPtrScope
 {
 public:
-	mVUDataPtrScope()
+	explicit mVUDataPtrScope(int vuIndex)
 		: m_saved(xGetDataPtr())
 	{
 		static const bool disabled = [] {
 			const char* env = std::getenv("PCSX2_VU_NO_DATAPTR");
 			return env && env[0] == '1';
 		}();
-		xSetDataPtr(disabled ? nullptr : const_cast<void*>(s_vu_soft_hot_base));
+		xSetDataPtr(disabled ? nullptr : const_cast<void*>(mVUDataPtrBase(vuIndex)));
 	}
 	~mVUDataPtrScope() { xSetDataPtr(m_saved); }
 
@@ -808,7 +808,7 @@ static void mVUeliminateDeadVIWrites(microVU& mVU)
 void* mVUcompile(microVU& mVU, u32 startPC, uptr pState)
 {
 	const x86Emitter::PoisonCallClobbersScope poison_call_clobbers_scope;
-	const mVUDataPtrScope data_ptr_scope;
+	const mVUDataPtrScope data_ptr_scope(mVU.index);
 	const mVUColdRegionScope cold_region_scope(mVU);
 	microFlagCycles mFC;
 	u8* thisPtr = x86Ptr;

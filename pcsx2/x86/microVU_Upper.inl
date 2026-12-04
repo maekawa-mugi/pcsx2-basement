@@ -51,7 +51,7 @@ struct alignas(64) VuSoftHotConstants
 	u32 zero[4];
 	u32 sign[4];
 	u32 exp_mask[4];
-	u32 min_finite[4]; // clamp: 0xff7fffff (was max_safe; that moved to the end)
+	u32 max_safe[4];
 	u32 exp_field[4]; // VEX VPAND (MGS3: ~4900 hot sites)
 	u32 max_finite[4];
 	u32 mantissa[4];
@@ -73,17 +73,15 @@ struct alignas(64) VuSoftHotConstants
 	u32 finite_range_biased_max[4];
 	u32 exp_sum_382[4]; // Ea + Eb - 127 == 255: a PS2 product overflows only on a mantissa carry
 	u32 exp_sum_128[4]; // Ea + Eb < 128: the PS2 product may underflow
-	// Past the 256-byte VEX window: only EVEX users (scaled disp8) still reach it with a short operand.
-	u32 max_safe[4];
 };
-static_assert(offsetof(VuSoftHotConstants, max_safe) == 384);
+static_assert(sizeof(VuSoftHotConstants) == 384);
 alignas(64) static constexpr VuSoftHotConstants s_vu_soft_hot = {
 	{0x7fffffff, 0x7fffffff, 0x7fffffff, 0x7fffffff},
 	{0x800000, 0x800000, 0x800000, 0x800000},
 	{0, 0, 0, 0},
 	{0x80000000, 0x80000000, 0x80000000, 0x80000000},
 	{0xff, 0xff, 0xff, 0xff},
-	{0xff7fffff, 0xff7fffff, 0xff7fffff, 0xff7fffff},
+	{0x7f7ffffe, 0x7f7ffffe, 0x7f7ffffe, 0x7f7ffffe},
 	{0x7f800000, 0x7f800000, 0x7f800000, 0x7f800000},
 	{0x7f7fffff, 0x7f7fffff, 0x7f7fffff, 0x7f7fffff},
 	{0x7fffff, 0x7fffff, 0x7fffff, 0x7fffff},
@@ -104,7 +102,6 @@ alignas(64) static constexpr VuSoftHotConstants s_vu_soft_hot = {
 	{0xfeffffff, 0xfeffffff, 0xfeffffff, 0xfeffffff},
 	{382, 382, 382, 382},
 	{128, 128, 128, 128},
-	{0x7f7ffffe, 0x7f7ffffe, 0x7f7ffffe, 0x7f7ffffe},
 };
 static const void* const s_vu_soft_hot_base = reinterpret_cast<const u8*>(&s_vu_soft_hot) + 128;
 
@@ -120,8 +117,6 @@ static constexpr const u32 (&s_vu_soft_sign)[4] = s_vu_soft_hot.sign;
 static constexpr const u32 (&s_vu_soft_abs)[4] = s_vu_soft_hot.abs;
 static constexpr const u32 (&s_vu_soft_max_finite)[4] = s_vu_soft_hot.max_finite;
 static constexpr const u32 (&s_vu_soft_max_safe)[4] = s_vu_soft_hot.max_safe;
-const u32* mVUclampMaxFinite() { return s_vu_soft_hot.max_finite; }
-const u32* mVUclampMinFinite() { return s_vu_soft_hot.min_finite; }
 static constexpr const u32 (&s_vu_soft_exp_sum_380)[4] = s_vu_soft_hot.exp_sum_380;
 static constexpr const u32 (&s_vu_soft_exp_sum_382)[4] = s_vu_soft_hot.exp_sum_382;
 static constexpr const u32 (&s_vu_soft_exp_sum_128)[4] = s_vu_soft_hot.exp_sum_128;
@@ -160,6 +155,32 @@ alignas(16) static constexpr auto s_vu_soft_x86_lane_masks = [] {
 	}
 	return masks;
 }();
+// The native (non-SoftFloat) micro-mode code uses none of the SoftFloat constants, so its RDATAPTR
+// points at a pool of its own that holds the operand/result clamp limits, [rbp+disp8] instead of
+// [rbx+disp32]. Needs proper testing.
+struct alignas(64) VuNativeHotConstants
+{
+	u32 min_lane0[4]; // lane 0 clamps only (single-field operands); the others pass through
+	u32 max_lane0[4];
+	u32 min_finite[4];
+	u32 max_finite[4];
+};
+alignas(64) static constexpr VuNativeHotConstants s_vu_native_hot = {
+	{0xff7fffff, 0xffffffff, 0xffffffff, 0xffffffff},
+	{0x7f7fffff, 0x7fffffff, 0x7fffffff, 0x7fffffff},
+	{0xff7fffff, 0xff7fffff, 0xff7fffff, 0xff7fffff},
+	{0x7f7fffff, 0x7f7fffff, 0x7f7fffff, 0x7f7fffff},
+};
+static const void* const s_vu_native_hot_base = reinterpret_cast<const u8*>(&s_vu_native_hot) + 32;
+static const void* mVUDataPtrBase(int vuIndex)
+{
+	return CHECK_VU_SOFT(vuIndex) ? s_vu_soft_hot_base : s_vu_native_hot_base;
+}
+const u32* mVUclampMaxFinite() { return s_vu_native_hot.max_finite; }
+const u32* mVUclampMinFinite() { return s_vu_native_hot.min_finite; }
+const u32* mVUclampMaxLane0() { return s_vu_native_hot.max_lane0; }
+const u32* mVUclampMinLane0() { return s_vu_native_hot.min_lane0; }
+
 // Note: If modXYZW is true, then it adjusts XYZW for Single Scalar operations
 static void mVUupdateFlags(mV, const xmm& reg, const xmm& regT1in = xEmptyReg, const xmm& regT2in = xEmptyReg, bool modXYZW = 1)
 {
