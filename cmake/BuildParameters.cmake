@@ -268,6 +268,16 @@ if(USE_PGO_OPTIMIZE)
 	add_compile_options(-fprofile-use)
 endif()
 
+# Clang instrumentation PGO: -DUSE_PGO_INSTR_GENERATE=ON builds an instrumented binary (set LLVM_PROFILE_FILE=dir/%p.profraw when running it),
+# llvm-profdata merges the .profraw files, -DUSE_PGO_PROFDATA=<merged.profdata> builds with the profile. See tools/pgo/README.md.
+if (USE_PGO_INSTR_GENERATE)
+	add_compile_options(-fprofile-generate)
+	add_link_options(-fprofile-generate)
+endif()
+if (USE_PGO_PROFDATA)
+	add_compile_options(-fprofile-use=${USE_PGO_PROFDATA} -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-backend-plugin)
+endif()
+
 list(APPEND PCSX2_DEFS
 	"$<$<CONFIG:Debug>:PCSX2_DEVBUILD;PCSX2_DEBUG;_DEBUG>"
 	"$<$<CONFIG:Devel>:PCSX2_DEVBUILD;_DEVEL>")
