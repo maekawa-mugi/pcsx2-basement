@@ -155,32 +155,6 @@ alignas(16) static constexpr auto s_vu_soft_x86_lane_masks = [] {
 	}
 	return masks;
 }();
-// The native (non-SoftFloat) micro-mode code uses none of the SoftFloat constants, so its RDATAPTR
-// points at a pool of its own that holds the operand/result clamp limits, [rbp+disp8] instead of
-// [rbx+disp32]. Needs proper testing.
-struct alignas(64) VuNativeHotConstants
-{
-	u32 min_lane0[4]; // lane 0 clamps only (single-field operands); the others pass through
-	u32 max_lane0[4];
-	u32 min_finite[4];
-	u32 max_finite[4];
-};
-alignas(64) static constexpr VuNativeHotConstants s_vu_native_hot = {
-	{0xff7fffff, 0xffffffff, 0xffffffff, 0xffffffff},
-	{0x7f7fffff, 0x7fffffff, 0x7fffffff, 0x7fffffff},
-	{0xff7fffff, 0xff7fffff, 0xff7fffff, 0xff7fffff},
-	{0x7f7fffff, 0x7f7fffff, 0x7f7fffff, 0x7f7fffff},
-};
-static const void* const s_vu_native_hot_base = reinterpret_cast<const u8*>(&s_vu_native_hot) + 32;
-static const void* mVUDataPtrBase(int vuIndex)
-{
-	return CHECK_VU_SOFT(vuIndex) ? s_vu_soft_hot_base : s_vu_native_hot_base;
-}
-const u32* mVUclampMaxFinite() { return s_vu_native_hot.max_finite; }
-const u32* mVUclampMinFinite() { return s_vu_native_hot.min_finite; }
-const u32* mVUclampMaxLane0() { return s_vu_native_hot.max_lane0; }
-const u32* mVUclampMinLane0() { return s_vu_native_hot.min_lane0; }
-
 // Note: If modXYZW is true, then it adjusts XYZW for Single Scalar operations
 static void mVUupdateFlags(mV, const xmm& reg, const xmm& regT1in = xEmptyReg, const xmm& regT2in = xEmptyReg, bool modXYZW = 1)
 {
@@ -321,6 +295,20 @@ static void mVUupdateFlags(mV, const xmm& reg, const xmm& regT1in = xEmptyReg, c
 	if (regT2b)
 		mVU.regAlloc->clearNeeded(regT2);
 }
+
+// The native (non-SoftFloat) micro-mode code uses none of the SoftFloat constants, so its RDATAPTR
+// points into the microVU object instead (&clipFlag): the flag instances, the hot scalar fields and
+// the clamp limits are then [rbp+disp8] instead of [rbx+disp32]. Needs proper testing.
+static const void* mVUDataPtrBase(const microVU& mVU)
+{
+	static_assert(offsetof(microVU, statFlag) - offsetof(microVU, clipFlag) >= -128);
+	static_assert(offsetof(microVU, cycles) + sizeof(s32) - offsetof(microVU, clipFlag) <= 128);
+	return CHECK_VU_SOFT(mVU.index) ? s_vu_soft_hot_base : static_cast<const void*>(&mVU.clipFlag);
+}
+static const u32* mVUclampMinLane0(const microVU& mVU) { return mVU.clampLimits + 0; }
+static const u32* mVUclampMaxLane0(const microVU& mVU) { return mVU.clampLimits + 4; }
+static const u32* mVUclampMinFinite(const microVU& mVU) { return mVU.clampLimits + 8; }
+static const u32* mVUclampMaxFinite(const microVU& mVU) { return mVU.clampLimits + 12; }
 
 //------------------------------------------------------------------
 // Helper Macros and Functions

@@ -123,6 +123,27 @@ struct microVU
 	alignas(16) u32 statFlag[4]; // 4 instances of status flag (backup for xgkick)
 	alignas(16) u32 macFlag [4]; // 4 instances of mac    flag (used in execution)
 	alignas(16) u32 clipFlag[4]; // 4 instances of clip   flag (used in execution)
+	// Native micro-mode code keeps RDATAPTR (rbp) at &clipFlag: these hot fields and the clamp limits
+	// are then [rbp+disp8] (3 bytes shorter than [rbx+disp32]; see mVUDataPtrBase). Everything from
+	// statFlag to the end of the scalar block must stay within -96..+159 of statFlag. Needs proper testing.
+	alignas(16) u32 clampLimits[16] = {
+		0xff7fffff, 0xffffffff, 0xffffffff, 0xffffffff, // lane 0 only (single-field operands)
+		0x7f7fffff, 0x7fffffff, 0x7fffffff, 0x7fffffff,
+		0xff7fffff, 0xff7fffff, 0xff7fffff, 0xff7fffff, // all lanes
+		0x7f7fffff, 0x7f7fffff, 0x7f7fffff, 0x7f7fffff,
+	};
+	u32 code;         // Contains the current Instruction
+	u32 divFlag;      // 1 instance of I/D flags
+	u32 VIbackup;     // Holds a backup of a VI reg if modified before a branch
+	u32 VIxgkick;     // Holds a backup of a VI reg used for xgkick-delays
+	u32 branch;       // Holds branch compare result (IBxx) OR Holds address to Jump to (JALR/JR)
+	u32 badBranch;    // For Branches in Branch Delay Slots, holds Address the first Branch went to + 8
+	u32 evilBranch;   // For Branches in Branch Delay Slots, holds Address to Jump to
+	u32 evilevilBranch;// For Branches in Branch Delay Slots (chained), holds Address to Jump to
+	u32 p;            // Holds current P instance index
+	u32 q;            // Holds current Q instance index
+	u32 totalCycles;  // Total Cycles that mVU is expected to run for
+	s32 cycles;       // Cycles Counter
 	alignas(16) u32 xmmCTemp[4];     // Backup used in mVUclamp2()
 	alignas(16) u32 xmmBackup[16][4]; // Backup for xmm0~xmm15
 
@@ -170,18 +191,6 @@ struct microVU
 	u8* coldStart = nullptr;
 	u8* coldEnd = nullptr;
 	u8* resumePtrXG;  // Ptr to recompiled code position to resume xgkick
-	u32 code;         // Contains the current Instruction
-	u32 divFlag;      // 1 instance of I/D flags
-	u32 VIbackup;     // Holds a backup of a VI reg if modified before a branch
-	u32 VIxgkick;     // Holds a backup of a VI reg used for xgkick-delays
-	u32 branch;       // Holds branch compare result (IBxx) OR Holds address to Jump to (JALR/JR)
-	u32 badBranch;    // For Branches in Branch Delay Slots, holds Address the first Branch went to + 8
-	u32 evilBranch;   // For Branches in Branch Delay Slots, holds Address to Jump to
-	u32 evilevilBranch;// For Branches in Branch Delay Slots (chained), holds Address to Jump to
-	u32 p;            // Holds current P instance index
-	u32 q;            // Holds current Q instance index
-	u32 totalCycles;  // Total Cycles that mVU is expected to run for
-	s32 cycles;       // Cycles Counter
 
 	VURegs& regs() const { return ::vuRegs[index]; }
 	// MTVU: RTEXTPTR = &VF[20], so [rbx+disp8] reaches VF12-VF27. Weighted by perf samples of the hot

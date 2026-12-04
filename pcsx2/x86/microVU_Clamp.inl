@@ -19,10 +19,10 @@ alignas(16) const u32 sse4_maxvals[2][4] = {
 // The limits live in the native micro-mode constant pool (microVU_Upper.inl), where they are
 // [rbp+disp8] operands (3 bytes shorter than [rbx+disp32]; the VU1 thread is bound by legacy decode).
 // Needs proper testing.
-const u32* mVUclampMaxFinite();
-const u32* mVUclampMinFinite();
-const u32* mVUclampMaxLane0();
-const u32* mVUclampMinLane0();
+static const u32* mVUclampMaxFinite(const microVU& mVU);
+static const u32* mVUclampMinFinite(const microVU& mVU);
+static const u32* mVUclampMaxLane0(const microVU& mVU);
+static const u32* mVUclampMinLane0(const microVU& mVU);
 
 // Used for Result Clamping
 // Note: This function will not preserve NaN values' sign.
@@ -37,12 +37,12 @@ void mVUclamp1(microVU& mVU, const xmm& reg, const xmm& regT1, int xyzw, bool bC
 		switch (xyzw)
 		{
 			case 1: case 2: case 4: case 8:
-				xMIN.SS(reg, ptr32[mVUclampMaxFinite()]);
-				xMAX.SS(reg, ptr32[mVUclampMinFinite()]);
+				xMIN.SS(reg, ptr32[mVUclampMaxFinite(mVU)]);
+				xMAX.SS(reg, ptr32[mVUclampMinFinite(mVU)]);
 				break;
 			default:
-				xMIN.PS(reg, ptr128[mVUclampMaxFinite()]);
-				xMAX.PS(reg, ptr128[mVUclampMinFinite()]);
+				xMIN.PS(reg, ptr128[mVUclampMaxFinite(mVU)]);
+				xMAX.PS(reg, ptr128[mVUclampMinFinite(mVU)]);
 				break;
 		}
 	}
@@ -58,8 +58,8 @@ void mVUclamp2(microVU& mVU, const xmm& reg, const xmm& regT1in, int xyzw, bool 
 	if (((!clampE && CHECK_VU_SIGN_OVERFLOW(mVU.index)) || (clampE && bClampE && CHECK_VU_SIGN_OVERFLOW(mVU.index))) && mVU.regAlloc->checkVFClamp(reg.Id))
 	{
 		int i = (xyzw == 1 || xyzw == 2 || xyzw == 4 || xyzw == 8) ? 0 : 1;
-		xPMIN.SD(reg, ptr128[i ? mVUclampMaxFinite() : mVUclampMaxLane0()]);
-		xPMIN.UD(reg, ptr128[i ? mVUclampMinFinite() : mVUclampMinLane0()]);
+		xPMIN.SD(reg, ptr128[i ? mVUclampMaxFinite(mVU) : mVUclampMaxLane0(mVU)]);
+		xPMIN.UD(reg, ptr128[i ? mVUclampMinFinite(mVU) : mVUclampMinLane0(mVU)]);
 		return;
 	}
 	else
