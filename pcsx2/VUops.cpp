@@ -2112,33 +2112,23 @@ static __ri float _vuCalculateEATAN(float inputvalue) {
 
 static __ri void _vuEATAN(VURegs* VU)
 {
-	float p = _vuCalculateEATAN(vuDouble(VU->VF[_Fs_].UL[_Fsf_]));
-
-	VU->p.F = p;
+	// atan(x) = pi/4 + atan((x - 1) / (x + 1)): the series wants the reduced argument (the recompilers do this).
+	const float fs = vuDouble(VU->VF[_Fs_].UL[_Fsf_]);
+	VU->p.F = _vuCalculateEATAN((fs - 1.0f) / (fs + 1.0f));
 }
 
 static __ri void _vuEATANxy(VURegs* VU)
 {
-	float p = 0;
-
-	if (vuDouble(VU->VF[_Fs_].i.x) != 0)
-	{
-		p = _vuCalculateEATAN(vuDouble(VU->VF[_Fs_].i.y) / vuDouble(VU->VF[_Fs_].i.x));
-	}
-
-	VU->p.F = p;
+	const float x = vuDouble(VU->VF[_Fs_].i.x);
+	const float y = vuDouble(VU->VF[_Fs_].i.y);
+	VU->p.F = _vuCalculateEATAN((y - x) / (y + x));
 }
 
 static __ri void _vuEATANxz(VURegs* VU)
 {
-	float p = 0;
-
-	if (vuDouble(VU->VF[_Fs_].i.x) != 0)
-	{
-		p = _vuCalculateEATAN(vuDouble(VU->VF[_Fs_].i.z) / vuDouble(VU->VF[_Fs_].i.x));
-	}
-
-	VU->p.F = p;
+	const float x = vuDouble(VU->VF[_Fs_].i.x);
+	const float z = vuDouble(VU->VF[_Fs_].i.z);
+	VU->p.F = _vuCalculateEATAN((z - x) / (z + x));
 }
 
 static __ri void _vuESUM(VURegs* VU)
@@ -2175,12 +2165,10 @@ static __ri void _vuESQRT(VURegs* VU)
 	}
 	else
 	{
-		float p = vuDouble(VU->VF[_Fs_].UL[_Fsf_]);
+		// The EFU square root takes the operand's magnitude (both recompilers AND with absclip first).
+		float p = vuDouble(VU->VF[_Fs_].UL[_Fsf_] & 0x7FFFFFFF);
 
-		if (p >= 0)
-		{
-			p = sqrt(p);
-		}
+		p = sqrt(p);
 
 		VU->p.F = p;
 	}
@@ -2194,15 +2182,12 @@ static __ri void _vuERSQRT(VURegs* VU)
 	}
 	else
 	{
-		float p = vuDouble(VU->VF[_Fs_].UL[_Fsf_]);
+		float p = vuDouble(VU->VF[_Fs_].UL[_Fsf_] & 0x7FFFFFFF);
 
-		if (p >= 0)
+		p = sqrt(p);
+		if (p)
 		{
-			p = sqrt(p);
-			if (p)
-			{
-				p = 1.0f / p;
-			}
+			p = 1.0f / p;
 		}
 
 		VU->p.F = p;
