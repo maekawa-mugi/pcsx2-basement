@@ -416,18 +416,23 @@ bool VMManager::Internal::CPUThreadInitialize()
 #ifdef _M_X86
 	x86Emitter::use_avx = g_cpu.vectorISA >= ProcessorFeatures::VectorISA::AVX;
 
-	x86Emitter::avx512.f = cpuinfo_has_x86_avx512f();
-	x86Emitter::avx512.cd = cpuinfo_has_x86_avx512cd();
-	x86Emitter::avx512.vl = cpuinfo_has_x86_avx512vl();
-	x86Emitter::avx512.dq = cpuinfo_has_x86_avx512dq();
-	x86Emitter::avx512.bw = cpuinfo_has_x86_avx512bw();
-	x86Emitter::avx512.vbmi = cpuinfo_has_x86_avx512vbmi();
-	x86Emitter::avx512.vbmi2 = cpuinfo_has_x86_avx512vbmi2();
-	x86Emitter::avx512.vpopcntdq = cpuinfo_has_x86_avx512vpopcntdq();
-	x86Emitter::avx512.bitalg = cpuinfo_has_x86_avx512bitalg();
-	x86Emitter::avx512.vnni = cpuinfo_has_x86_avx512vnni();
-	x86Emitter::avx512.vpclmulqdq = cpuinfo_has_x86_vpclmulqdq();
-	x86Emitter::avx512.vp2intersect = cpuinfo_has_x86_avx512vp2intersect();
+	x86Emitter::avx512 = {};
+	x86Emitter::avx512.allowZmm = !g_cpu.disableAVX512Zmm;
+	if (!g_cpu.disableAVX512)
+	{
+		x86Emitter::avx512.f = cpuinfo_has_x86_avx512f();
+		x86Emitter::avx512.cd = cpuinfo_has_x86_avx512cd();
+		x86Emitter::avx512.vl = cpuinfo_has_x86_avx512vl();
+		x86Emitter::avx512.dq = cpuinfo_has_x86_avx512dq();
+		x86Emitter::avx512.bw = cpuinfo_has_x86_avx512bw();
+		x86Emitter::avx512.vbmi = cpuinfo_has_x86_avx512vbmi();
+		x86Emitter::avx512.vbmi2 = cpuinfo_has_x86_avx512vbmi2();
+		x86Emitter::avx512.vpopcntdq = cpuinfo_has_x86_avx512vpopcntdq();
+		x86Emitter::avx512.bitalg = cpuinfo_has_x86_avx512bitalg();
+		x86Emitter::avx512.vnni = cpuinfo_has_x86_avx512vnni();
+		x86Emitter::avx512.vpclmulqdq = cpuinfo_has_x86_vpclmulqdq();
+		x86Emitter::avx512.vp2intersect = cpuinfo_has_x86_avx512vp2intersect();
+	}
 #endif
 	R5900::OpcodeTables::InitializeInterpreterISA();
 

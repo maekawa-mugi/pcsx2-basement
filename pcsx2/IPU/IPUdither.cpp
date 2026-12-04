@@ -22,7 +22,7 @@ void ipu_dither_sse2(const macroblock_rgb32 &rgb32, macroblock_rgb16 &rgb16, int
 __ri void ipu_dither(const macroblock_rgb32 &rgb32, macroblock_rgb16 &rgb16, int dte)
 {
 #if defined(_M_X86)
-    if (x86Emitter::avx512.HasCore()) {
+    if (x86Emitter::avx512.HasZmm()) {
         InterpreterAVX512::IPUDither(&rgb32, &rgb16, dte != 0);
         return;
     }

@@ -217,7 +217,7 @@ namespace EEMmu
 	{
 		s_fast_lookup_enabled = enable;
 #if defined(_M_X64) || defined(__x86_64__)
-		s_fast_use_avx512 = x86Emitter::avx512.HasCore();
+		s_fast_use_avx512 = x86Emitter::avx512.HasZmm();
 		s_fast_use_avx2 = cpuinfo_has_x86_avx2();
 #endif
 		s_fast_lookup_dirty = ALL_TLB_ENTRIES;

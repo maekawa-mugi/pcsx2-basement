@@ -47,6 +47,8 @@ struct ProcessorFeatures
 	// AVX512 is the Ice Lake tier (same feature set as x86Emitter::AVX512Features::HasCore).
 	enum class VectorISA { SSE4, AVX, AVX2, AVX512 };
 	VectorISA vectorISA;
+	bool disableAVX512;
+	bool disableAVX512Zmm;
 	bool hasFMA;
 	bool hasBMI2;
 	bool hasFastPext;

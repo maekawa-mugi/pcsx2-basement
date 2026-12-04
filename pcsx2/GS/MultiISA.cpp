@@ -8,6 +8,7 @@
 #include "cpuinfo.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #ifdef _WIN32
@@ -16,12 +17,12 @@
 
 #ifdef _M_X86
 
-static ProcessorFeatures::VectorISA getCurrentISA()
+static ProcessorFeatures::VectorISA getCurrentISA(bool disableAVX512)
 {
 	// For debugging
-	if (const char* over = getenv("OVERRIDE_VECTOR_ISA"))
+	if (const char* over = std::getenv("OVERRIDE_VECTOR_ISA"))
 	{
-		if (strcasecmp(over, "avx512") == 0 || strcasecmp(over, "avx512f") == 0)
+		if (!disableAVX512 && (strcasecmp(over, "avx512") == 0 || strcasecmp(over, "avx512f") == 0))
 		{
 			fprintf(stderr, "Vector ISA Override: AVX512 (Ice Lake)\n");
 			return ProcessorFeatures::VectorISA::AVX512;
@@ -48,7 +49,7 @@ static ProcessorFeatures::VectorISA getCurrentISA()
 	if (!cpuinfo_has_x86_avx2())
 		return ProcessorFeatures::VectorISA::AVX;
 	// The isa_avx512 build targets Ice Lake, so plain AVX-512F (Skylake-X) stays on AVX2.
-	if (!(cpuinfo_has_x86_avx512f() && cpuinfo_has_x86_avx512vl() && cpuinfo_has_x86_avx512bw() &&
+	if (disableAVX512 || !(cpuinfo_has_x86_avx512f() && cpuinfo_has_x86_avx512vl() && cpuinfo_has_x86_avx512bw() &&
 			cpuinfo_has_x86_avx512dq() && cpuinfo_has_x86_avx512cd() && cpuinfo_has_x86_avx512vbmi() &&
 			cpuinfo_has_x86_avx512vbmi2() && cpuinfo_has_x86_avx512vnni() && cpuinfo_has_x86_avx512bitalg() &&
 			cpuinfo_has_x86_avx512vpopcntdq() && cpuinfo_has_x86_vpclmulqdq() && cpuinfo_has_x86_gfni()))
@@ -79,7 +80,16 @@ static ProcessorFeatures getProcessorFeatures()
 
 	ProcessorFeatures features = {};
 #if defined(_M_X86)
-	features.vectorISA = getCurrentISA();
+	const char* disable_avx512 = std::getenv("PCSX2_NO_AVX512");
+	features.disableAVX512 = disable_avx512 && std::strcmp(disable_avx512, "1") == 0;
+	if (features.disableAVX512)
+		std::fprintf(stderr, "PCSX2_NO_AVX512=1: runtime AVX-512 paths disabled\n");
+	const char* vl_only = std::getenv("PCSX2_AVX512_VL_ONLY");
+	features.disableAVX512Zmm = vl_only && std::strcmp(vl_only, "1") == 0;
+	if (features.disableAVX512Zmm && !features.disableAVX512)
+		std::fprintf(stderr, "PCSX2_AVX512_VL_ONLY=1: 512-bit emulator paths disabled\n");
+	// Compiled GS AVX-512 variants contain explicit ZMM operations. Use their AVX2 variants.
+	features.vectorISA = getCurrentISA(features.disableAVX512 || features.disableAVX512Zmm);
 	features.hasFMA = cpuinfo_has_x86_fma3();
 	features.hasBMI2 = cpuinfo_has_x86_bmi() && cpuinfo_has_x86_bmi2();
 	features.hasFastPext = features.hasBMI2;

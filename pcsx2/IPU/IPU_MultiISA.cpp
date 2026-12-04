@@ -1416,7 +1416,7 @@ __fi static bool mpeg2_slice()
 				//Cb bias	- 8 * 8
 
 #if defined(ARCH_X86)
-				if (x86Emitter::avx512.HasCore())
+				if (x86Emitter::avx512.HasZmm())
 				{
 					InterpreterAVX512::IPUExpandU8ToU16(s, d, 256 + 64 + 64);
 				}
@@ -1928,7 +1928,7 @@ __fi static void ipu_csc(macroblock_8& mb8, macroblock_rgb32& rgb32, int sgn)
 	u8* p = (u8*)&rgb32;
 
 #ifdef _M_X86
-	if (x86Emitter::avx512.HasCore())
+	if (x86Emitter::avx512.HasZmm())
 	{
 		// FMV workloads still need proper testing beyond the exact kernel tests.
 		const bool thresholds = g_ipu_thresh[0] > 0 || g_ipu_thresh[1] > 0;
@@ -1996,7 +1996,7 @@ __fi static void ipu_csc(macroblock_8& mb8, macroblock_rgb32& rgb32, int sgn)
 __fi static void ipu_vq(macroblock_rgb16& rgb16, u8* indx4)
 {
 #ifdef _M_X86
-	if (x86Emitter::avx512.HasCore())
+	if (x86Emitter::avx512.HasZmm())
 	{
 		InterpreterAVX512::VQ(&rgb16, g_ipu_vqclut, indx4);
 		return;

@@ -502,7 +502,7 @@ __ri void _nVifUnpackLoop(const u8* data)
 		const u32 format = upkNum & 0xf;
 		// AVX-512 batches 4 vectors (all of V4-32/16/8/5); AVX2 batches 2 and leaves V4-5 to the generic path.
 		// Needs proper testing on VIF-heavy titles.
-		const bool use_avx512 = format >= 0xc && x86Emitter::avx512.HasCore() && vifRegs.num >= 4;
+		const bool use_avx512 = format >= 0xc && x86Emitter::avx512.HasZmm() && vifRegs.num >= 4;
 		const bool use_avx2 = !use_avx512 && format >= 0xc && format <= 0xe && vifRegs.num >= 2 && cpuinfo_has_x86_avx2();
 		if (!(vif.cmd & 0x10) && (use_avx512 || use_avx2) &&
 			vifRegs.cycle.cl == vifRegs.cycle.wl && !(vif.tag.addr & 15))

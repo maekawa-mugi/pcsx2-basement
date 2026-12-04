@@ -47,6 +47,7 @@ namespace x86Emitter
 		bool vnni = false;
 		bool vpclmulqdq = false;
 		bool vp2intersect = false;
+		bool allowZmm = true;
 
 		// The optional backend targets the Ice Lake instruction set. Hosts with
 		// only a subset retain the existing AVX2/SSE generators and handlers.
@@ -55,6 +56,8 @@ namespace x86Emitter
 			return f && vl && bw && dq && cd && vbmi && vbmi2 && vnni &&
 				bitalg && vpopcntdq && vpclmulqdq;
 		}
+
+		constexpr bool HasZmm() const { return allowZmm && HasCore(); }
 	};
 
 	// Kept separate from use_avx because AVX-512 extensions are not a simple ISA ladder.
