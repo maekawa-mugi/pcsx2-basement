@@ -279,6 +279,15 @@ namespace EEMemory
 		return entry;
 	}
 
+	// For callers that discard the entry: the disabled check stays inline, so the hot translation paths never build
+	// and zero-initialise a TranslationTraceEntry just to throw it away.
+	static __fi void TraceTranslation(u32 vaddr, EEMmu::AccessType access_type, u32 fault_pc,
+		const EEMmu::TranslationResult& translation)
+	{
+		if (IsFullTLBDiagnosticTraceEnabled())
+			RecordTranslation(vaddr, access_type, fault_pc, translation);
+	}
+
 	static bool RaiseTrackedFault(EEMmu::Fault fault, EEMmu::AccessType access_type,
 		u32 vaddr, u32 fault_pc, bool branch_delay, const TranslationTraceEntry& access)
 	{
@@ -335,14 +344,18 @@ namespace EEMemory
 	{
 		EEMmu::TranslationResult result = EEMmu::TranslateAddress(GetCurrentContext(), vaddr, access_type);
 		LogWarnings(result.warnings, vaddr);
-		const TranslationTraceEntry trace = RecordTranslation(vaddr, access_type, fault_pc, result);
 		if (result.fault != EEMmu::Fault::None && !suppress_fault)
 		{
+			const TranslationTraceEntry trace = RecordTranslation(vaddr, access_type, fault_pc, result);
 			RaiseTrackedFault(result.fault, access_type, vaddr, fault_pc, branch_delay, trace);
 			if (recompiler_access)
 				s_recompiler_access_fault = 1;
 			else
 				Cpu->CancelInstruction();
+		}
+		else
+		{
+			TraceTranslation(vaddr, access_type, fault_pc, result);
 		}
 		return result;
 	}
@@ -410,7 +423,7 @@ namespace EEMemory
 				result.scratch_offset += page_offset;
 			else
 				result.paddr += page_offset;
-			RecordTranslation(vaddr, access_type, cpuRegs.pc - 4, result);
+			TraceTranslation(vaddr, access_type, cpuRegs.pc - 4, result);
 			return result;
 		}
 
