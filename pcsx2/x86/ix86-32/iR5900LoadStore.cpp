@@ -254,6 +254,14 @@ static void recFullTLBMergeStore(u32 bits, bool left)
 
 	_freeX86reg(arg1regd);
 	recEmitRsPlusImm(arg1regd);
+	// Rs is only needed for the address above. recEmitRsPlusImm (via _checkX86reg) pinned it; with Rt and the merge write's own
+	// callee-saved temporaries that exhausted r12-r15 in Full TLB kseg-fastmem mode (SDL/SDR in NetBSD: "x86 register allocation error").
+	if (_Rs_ != _Rt_)
+	{
+		const int rs_reg = _checkX86reg(X86TYPE_GPR, _Rs_, MODE_READ);
+		if (rs_reg >= 0 && rs_reg != value_reg)
+			x86regs[rs_reg].needed = 0;
+	}
 	vtlb_DynGenFullTLBMergeWrite(bits, left, arg1regd.GetId(), value_reg);
 
 	if (value_temp >= 0)
