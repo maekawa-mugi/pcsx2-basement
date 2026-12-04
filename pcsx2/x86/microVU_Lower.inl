@@ -1003,7 +1003,7 @@ mVUop(mVU_DIV)
 
 			xXOR.PS(Fs, Ft);
 			xAND.PS(Fs, ptr128[mVUglob.signbit]);
-			xOR.PS (Fs, ptr128[mVUglob.maxvals]); // If division by zero, then xmmFs = +/- fmax
+			xOR.PS (Fs, ptr128[mVUclampMaxFinite()]); // If division by zero, then xmmFs = +/- fmax
 
 			xForwardJump8 djmp;
 		cjmp.SetTarget();
@@ -1049,7 +1049,7 @@ mVUop(mVU_SQRT)
 		testNeg(mVU, Ft, gprT1); // Check for negative sqrt
 
 		if (CHECK_VU_OVERFLOW(mVU.index)) // Clamp infinities (only need to do positive clamp since xmmFt is positive)
-			xMIN.SS(Ft, ptr32[mVUglob.maxvals]);
+			xMIN.SS(Ft, ptr32[mVUclampMaxFinite()]);
 		xSQRT.SS(Ft, Ft);
 		writeQreg(Ft, mVUinfo.writeQ);
 
@@ -1100,7 +1100,7 @@ mVUop(mVU_RSQRT)
 			cjmp.SetTarget();
 
 			xAND.PS(Fs, ptr128[mVUglob.signbit]);
-			xOR.PS(Fs, ptr128[mVUglob.maxvals]); // xmmFs = +/-Max
+			xOR.PS(Fs, ptr128[mVUclampMaxFinite()]); // xmmFs = +/-Max
 
 			xForwardJump8 djmp;
 		ajmp.SetTarget();
