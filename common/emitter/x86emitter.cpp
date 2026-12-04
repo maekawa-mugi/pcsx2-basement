@@ -923,6 +923,21 @@ const xRegister32
 		xWrite8(imm8);
 	}
 
+	// VFIXUPIMMSS xmm, xmm, m32, imm8 (EVEX.LIG.66.0F3A.W0 55). src1 is classified; dst may be src1.
+	void xVFIXUPIMMSS(const xRegisterSSE& dst, const xRegisterSSE& src1, const xIndirectVoid& src2, u8 imm8)
+	{
+		pxAssert(dst.GetOperandSize() == 16 && src1.GetOperandSize() == 16);
+		pxAssert(dst.GetId() >= 0 && dst.GetId() < static_cast<int>(iREGCNT_XMM_EVEX));
+		pxAssert(src1.GetId() >= 0 && src1.GetId() < static_cast<int>(iREGCNT_XMM_EVEX));
+		xWrite8(0x62);
+		xWrite8(GetEVEXMoveP0(dst, src2) | 0x02);
+		xWrite8(((~src1.GetId() & 0x0f) << 3) | 0x04 | 0x01);
+		xWrite8((~src1.GetId() & 0x10) >> 1);
+		xWrite8(0x55);
+		EmitSibMagicEVEX(dst.GetId() & 7, src2, 4, 1);
+		xWrite8(imm8);
+	}
+
 	// VPTESTMD k, xmm, m128 (EVEX.128.66.0F38.W0 27). The mask destination is
 	// encoded in ModRM.reg; EVEX R/R' are reserved and memory still needs EVEX
 	// compressed-displacement handling.

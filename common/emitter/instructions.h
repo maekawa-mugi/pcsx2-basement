@@ -651,6 +651,7 @@ namespace x86Emitter
 	extern void xVPTERNLOGD(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2, u8 imm8,
 		const xRegisterK& mask = k0, bool zeroing = false);
 	extern void xVPTERNLOGD(const xRegisterSSE& dst, const xRegisterSSE& src1, const xIndirectVoid& src2, u8 imm8);
+	extern void xVFIXUPIMMSS(const xRegisterSSE& dst, const xRegisterSSE& src1, const xIndirectVoid& src2, u8 imm8);
 	extern void xVPTERNLOGQ(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2, u8 imm8,
 		const xRegisterK& mask = k0, bool zeroing = false);
 	extern void xVPCMPD(const xRegisterK& dst, const xRegisterSSE& src1, const xRegisterSSE& src2, u8 imm8,
