@@ -182,6 +182,10 @@ static void mVUupdateFlags(mV, const xmm& reg, const xmm& regT1in = xEmptyReg, c
 		!(sFLAG.doFlag && CHECK_VUOVERFLOWHACK);
 	if (useK)
 		regT1b = false;
+	static const bool ymmFlagsDisabled = [] {
+		const char* env = std::getenv("PCSX2_VU_NO_YMMFLAGS");
+		return env && env[0] == '1';
+	}();
 	const xmm regT1 = useK ? xEmptyReg : (regT1b ? mVU.regAlloc->allocReg() : regT1in);
 
 	xmm regT2 = reg;
@@ -228,6 +232,18 @@ static void mVUupdateFlags(mV, const xmm& reg, const xmm& regT1in = xEmptyReg, c
 		// MOVMSKPS / VFPCLASSPS only produce 4 lanes, so the mask is a no-op for full XYZW.
 		if (AND_XYZW != 0xf)
 			xAND(mReg, AND_XYZW | (AND_XYZW << 4)); // Sign bits in 4-7, zero bits in 0-3
+	}
+	else if (x86Emitter::use_avx && !CHECK_VU_SOFT(mVU.index) && !ymmFlagsDisabled)
+	{
+		// AVX2 hosts without the AVX-512 mask path: zero flags in the low YMM half, the values in the high half, and one
+		// VMOVMSKPS gives (sign << 4) | zero directly instead of two MOVMSKPS + SHL + OR. Leaves the upper half of regT1 dirty.
+		// PCSX2_VU_NO_YMMFLAGS=1 keeps the old sequence. Needs proper testing.
+		xXOR.PS(regT1, regT1);
+		xCMPEQ.PS(regT1, regT2);
+		xVexINSERTI128Y(regT1, regT1, regT2, 1);
+		xVexMOVMSKPSY(mReg, regT1);
+		if (AND_XYZW != 0xf)
+			xAND(mReg, AND_XYZW | (AND_XYZW << 4));
 	}
 	else
 	{

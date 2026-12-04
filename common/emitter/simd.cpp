@@ -502,6 +502,17 @@ namespace x86Emitter
 		xWrite8(lane);
 	}
 
+	// VMOVMSKPS r32, ymm: bit i = sign of dword lane i (VEX.256.0F 50).
+	void xVexMOVMSKPSY(const xRegister32& dst, const xRegisterSSE& src)
+	{
+		pxAssert(src.GetId() < 16);
+		xWrite8(0xC4);
+		xWrite8(static_cast<u8>(((~dst.GetId() & 8) << 4) | 0x40 | ((~src.GetId() & 8) << 2) | 1)); // map 0F
+		xWrite8(0x7C); // W0, vvvv = 1111, L = 1, pp = none
+		xWrite8(0x50);
+		xWrite8(static_cast<u8>(0xc0 | ((dst.GetId() & 7) << 3) | (src.GetId() & 7)));
+	}
+
 	// VPSHUFD ymm, ymm, imm8
 	void xVexPSHUFDY(const xRegisterSSE& dst, const xRegisterSSE& src, u8 imm8)
 	{

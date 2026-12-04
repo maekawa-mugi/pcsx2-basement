@@ -637,6 +637,7 @@ namespace x86Emitter
 	extern void xVexEXTRACTI128Y(const xRegisterSSE& dst, const xRegisterSSE& src, u8 lane);
 	extern void xVexINSERTI128Y(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2, u8 lane);
 	extern void xVexPSHUFDY(const xRegisterSSE& dst, const xRegisterSSE& src, u8 imm8);
+	extern void xVexMOVMSKPSY(const xRegister32& dst, const xRegisterSSE& src);
 	extern void xVexPSUBDY(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2);
 	extern void xVexPCMPEQDY(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2);
 	extern void xVexPXORY(const xRegisterSSE& dst, const xRegisterSSE& src1, const xRegisterSSE& src2);
