@@ -753,7 +753,13 @@ __fi void rcntSyncCounter(int i)
 		// Rates 2/32/512 are powers of two: shift instead of a 64-bit division (ADD-TIME-01, needs proper testing).
 		const u32 rate = counters[i].rate;
 		const u64 elapsed = cpuRegs.cycle - counters[i].startCycle;
-		const u32 change = (rate & (rate - 1)) == 0 ? static_cast<u32>(elapsed >> std::countr_zero(rate)) : static_cast<u32>(elapsed / rate);
+		// The baseline can transiently sit ahead of cpuRegs.cycle (savestate thaw and vsync-retime seams): the old
+		// u32 `change` turned that underflow into count += 0xFFFFFFFF and startCycle += 2^32 - rate, a counter
+		// dead for ~14.6 s that rode along in savestates (ARMSX2 4e34e65b84). Skip the sync; it resumes within a tick.
+		if (static_cast<s64>(elapsed) < 0)
+			return;
+
+		const u64 change = (rate & (rate - 1)) == 0 ? (elapsed >> std::countr_zero(rate)) : (elapsed / rate);
 		counters[i].startCycle += change * counters[i].rate;
 
 		counters[i].startCycle &= ~((u64)counters[i].rate - 1);
@@ -1063,7 +1069,27 @@ bool SaveStateBase::rcntFreeze()
 	Freeze(gsIsInterlaced);
 
 	if (IsLoading())
+	{
+		// Repair states poisoned by the old u32 rcntSyncCounter blowup (baseline in the future, count far outside
+		// the 16-bit domain). cpuRegs is thawed before us, so cpuRegs.cycle is the loaded state's own clock.
+		for (int i = 0; i < 4; i++)
+		{
+			bool repaired = false;
+			if (static_cast<s64>(cpuRegs.cycle - counters[i].startCycle) < 0)
+			{
+				counters[i].startCycle = cpuRegs.cycle & ~(static_cast<u64>(counters[i].rate) - 1);
+				repaired = true;
+			}
+			if (counters[i].count > 0x20000)
+			{
+				counters[i].count &= 0xffff;
+				repaired = true;
+			}
+			if (repaired)
+				Console.Warning("rcntFreeze: counter %d carried a poisoned baseline/count; repaired", i);
+		}
 		cpuRcntSet();
+	}
 
 	return IsOkay();
 }

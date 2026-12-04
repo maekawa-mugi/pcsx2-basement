@@ -91,7 +91,11 @@ static void psxRcntSync(int cntidx)
 
 	if (psxRcntCanCount(cntidx) && psxCounters[cntidx].rate != PSXHBLANK)
 	{
-		const u32 change = (psxRegs.cycle - psxCounters[cntidx].startCycle) / psxCounters[cntidx].rate;
+		// Same underflow hazard as rcntSyncCounter: skip a baseline that sits ahead of psxRegs.cycle.
+		if (static_cast<s64>(psxRegs.cycle - psxCounters[cntidx].startCycle) < 0)
+			return;
+
+		const u64 change = (psxRegs.cycle - psxCounters[cntidx].startCycle) / psxCounters[cntidx].rate;
 		if (change > 0)
 		{
 			psxCounters[cntidx].count += change;
@@ -805,7 +809,17 @@ bool SaveStateBase::psxRcntFreeze()
 		return false;
 
 	if (IsLoading())
+	{
+		for (int i = 0; i < NUM_COUNTERS; i++)
+		{
+			if (static_cast<s64>(psxRegs.cycle - psxCounters[i].startCycle) >= 0)
+				continue;
+			Console.Warning("psxRcntFreeze: counter %d baseline %llu is ahead of cycle %llu; repairing poisoned state",
+				i, psxCounters[i].startCycle, psxRegs.cycle);
+			psxCounters[i].startCycle = psxRegs.cycle & ~(static_cast<u64>(psxCounters[i].rate) - 1);
+		}
 		psxRcntUpdate();
+	}
 
 	return true;
 }
