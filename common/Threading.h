@@ -203,13 +203,13 @@ namespace Threading
 
 		/// Checks if there's any work in the queue
 		bool CheckForWork();
-		/// Wait for work to be added to the queue
-		void WaitForWork();
+		/// Wait for work, optionally monitoring the state for up to monitor_wait_ns first.
+		void WaitForWork(u32 monitor_wait_ns = 0);
 		/// Wait for work to be added to the queue, spinning for a bit before sleeping the thread
 		void WaitForWorkWithSpin();
-		/// Wait for the worker thread to finish processing all entries in the queue or die
+		/// Wait for the worker to empty the queue or die, optionally monitoring the state first.
 		/// Returns false if the thread is dead
-		bool WaitForEmpty();
+		bool WaitForEmpty(u32 monitor_wait_ns = 0);
 		/// Wait for the worker thread to finish processing all entries in the queue or die, spinning a bit before sleeping the thread
 		/// Returns false if the thread is dead
 		bool WaitForEmptyWithSpin();
@@ -237,8 +237,10 @@ namespace Threading
 				m_sema.Post();
 		}
 
-		void Wait()
+		void Wait(u32 monitor_wait_ns = 0)
 		{
+			if (monitor_wait_ns != 0 && TryWaitWithMonitor(monitor_wait_ns))
+				return;
 			if (m_counter.fetch_sub(1, std::memory_order_acquire) <= 0)
 				m_sema.Wait();
 		}
@@ -250,5 +252,8 @@ namespace Threading
 				;
 			return counter > 0;
 		}
+
+		/// Try to acquire after one short hardware wait for a post.
+		bool TryWaitWithMonitor(u32 wait_ns);
 	};
 } // namespace Threading

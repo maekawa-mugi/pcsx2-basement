@@ -6,8 +6,11 @@
 #include "GS.h"
 #include "common/boost_spsc_queue.hpp"
 #include "common/Assertions.h"
+#include "common/HostSys.h"
 #include "common/Threading.h"
 #include <condition_variable>
+#include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <mutex>
 #include <thread>
@@ -68,7 +71,17 @@ public:
 	void Push(const T& item)
 	{
 		while (!m_queue.push(item))
+		{
+			{
+				const auto& read_index = m_queue.GetReadIndex();
+				const size_t observed = read_index.load(std::memory_order_acquire);
+				if (m_queue.push(item))
+					break;
+				if (TryShortWaitForChange(read_index, observed, 2000))
+					continue;
+			}
 			std::this_thread::yield();
+		}
 		m_sema.NotifyOfWork();
 	}
 

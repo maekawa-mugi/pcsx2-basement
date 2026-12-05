@@ -10,10 +10,13 @@
 #include "VMManager.h"
 
 #include "common/FPControl.h"
+#include "common/HostSys.h"
 #include "common/ScopedGuard.h"
 #include "common/StringUtil.h"
 #include "common/WrappedMemCopy.h"
 
+#include <cstdlib>
+#include <cstring>
 #include <list>
 #include <mutex>
 #include <thread>
@@ -32,6 +35,9 @@
 
 namespace MTGS
 {
+	// Always on; TryShortWaitForChange returns false immediately on CPUs without WAITPKG.
+	static constexpr u32 GetMonitorWaitNs() { return 2000u; }
+
 	struct BufferedData
 	{
 		u128 m_Ring[RingBufferSize];
@@ -277,7 +283,7 @@ void MTGS::PostVsyncStart(bool registers_written)
 	s_VsyncSignalListener.store(true, std::memory_order_release);
 	//Console.WriteLn( Color_Blue, "(EEcore Sleep) Vsync\t\tringpos=0x%06x, writepos=0x%06x", m_ReadPos.load(), m_WritePos.load() );
 
-	s_sem_Vsync.Wait();
+	s_sem_Vsync.Wait(GetMonitorWaitNs());
 }
 
 void MTGS::InitAndReadFIFO(u8* mem, u32 qwc)
@@ -335,7 +341,7 @@ void MTGS::MainLoop()
 		else
 		{
 			mtvu_lock.unlock();
-			s_sem_event.WaitForWork();
+			s_sem_event.WaitForWork(GetMonitorWaitNs());
 			mtvu_lock.lock();
 		}
 
@@ -464,7 +470,7 @@ void MTGS::MainLoop()
 					{
 						mtvu_lock.unlock();
 						// Wait for MTVU to complete vu1 program
-						vu1Thread.semaXGkick.Wait();
+						vu1Thread.WaitForXGkick();
 						mtvu_lock.lock();
 					}
 					Gif_Path& path = gifUnit.gifPath[GIF_PATH_1];
@@ -633,11 +639,21 @@ void MTGS::WaitGS(bool syncRegs, bool weakWait, bool isMTVU)
 		u32 startP1Packs = path.GetPendingGSPackets();
 		if (startP1Packs)
 		{
+			const u32 monitor_wait_ns = GetMonitorWaitNs();
+			const auto& read_index = path.mtvu.gsPackQueue.GetReadIndex();
 			while (true)
 			{
-				// m_mtx_RingBufferBusy2.Wait();
-				s_mtx_RingBufferBusy2.lock();
-				s_mtx_RingBufferBusy2.unlock();
+				std::unique_lock lock(s_mtx_RingBufferBusy2, std::defer_lock);
+				if (monitor_wait_ns != 0)
+				{
+					const size_t observed = read_index.load(std::memory_order_acquire);
+					if (!lock.try_lock())
+						TryShortWaitForChange(read_index, observed, monitor_wait_ns);
+				}
+				// Preserve the mutex handoff even if the queue advanced during the monitor wait.
+				if (!lock.owns_lock())
+					lock.lock();
+				lock.unlock();
 				if (path.GetPendingGSPackets() != startP1Packs)
 					break;
 			}
@@ -645,7 +661,7 @@ void MTGS::WaitGS(bool syncRegs, bool weakWait, bool isMTVU)
 	}
 	else
 	{
-		if (!s_sem_event.WaitForEmpty())
+		if (!s_sem_event.WaitForEmpty(GetMonitorWaitNs()))
 			pxFailRel("MTGS Thread Died");
 	}
 
@@ -755,7 +771,7 @@ void MTGS::GenericStall(uint size)
 			{
 				s_SignalRingEnable.store(true, std::memory_order_release);
 				SetEvent();
-				s_sem_OnRingReset.Wait();
+				s_sem_OnRingReset.Wait(GetMonitorWaitNs());
 				readpos = s_ReadPos.load(std::memory_order_acquire);
 				//Console.WriteLn( Color_Blue, "(EEcore Awake) Report!\tringpos=0x%06x", readpos );
 

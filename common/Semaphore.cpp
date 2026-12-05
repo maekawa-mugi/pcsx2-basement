@@ -40,7 +40,7 @@ bool Threading::WorkSema::CheckForWork()
 	return false;
 }
 
-void Threading::WorkSema::WaitForWork()
+void Threading::WorkSema::WaitForWork(u32 monitor_wait_ns)
 {
 	// State change:
 	// SLEEPING, SPINNING: This is the worker thread and it's clearly not asleep or spinning, so these states should be impossible
@@ -48,6 +48,9 @@ void Threading::WorkSema::WaitForWork()
 	// RUNNING_N: Change state to RUNNING_0 (and preserve WAITING_EMPTY flag)
 	s32 value = m_state.load(std::memory_order_relaxed);
 	pxAssert(!IsDead(value));
+	// If someone is already waiting for the queue to empty, take the normal notification path immediately.
+	if (value == STATE_RUNNING_0 && monitor_wait_ns != 0 && TryShortWaitForChange(m_state, value, monitor_wait_ns))
+		value = m_state.load(std::memory_order_relaxed);
 	while (!m_state.compare_exchange_weak(value, NextStateWaitForWork(value), std::memory_order_acq_rel, std::memory_order_relaxed))
 		;
 	if (IsReadyForSleep(value))
@@ -74,26 +77,28 @@ void Threading::WorkSema::WaitForWorkWithSpin()
 			break;
 		}
 	}
-	u32 waited = 0;
+	u64 waited = 0;
 	while (value < 0)
 	{
-		if (waited > SPIN_TIME_NS)
+		if (waited >= SPIN_TIME_NS)
 		{
 			if (!m_state.compare_exchange_weak(value, STATE_SLEEPING, std::memory_order_relaxed))
 				continue;
 			m_sema.Wait();
 			break;
 		}
-		waited += ShortSpin();
+		waited += ShortSpinOn(m_state, value, SPIN_TIME_NS - static_cast<u32>(waited));
 		value = m_state.load(std::memory_order_relaxed);
 	}
 	// Clear back to STATE_RUNNING_0 (but preserve waiting empty flag)
 	m_state.fetch_and(STATE_FLAG_WAITING_EMPTY, std::memory_order_acquire);
 }
 
-bool Threading::WorkSema::WaitForEmpty()
+bool Threading::WorkSema::WaitForEmpty(u32 monitor_wait_ns)
 {
 	s32 value = m_state.load(std::memory_order_acquire);
+	if (value >= 0 && monitor_wait_ns != 0 && TryShortWaitForChange(m_state, value, monitor_wait_ns))
+		value = m_state.load(std::memory_order_acquire);
 	while (true)
 	{
 		if (value < 0)
@@ -110,14 +115,18 @@ bool Threading::WorkSema::WaitForEmpty()
 bool Threading::WorkSema::WaitForEmptyWithSpin()
 {
 	s32 value = m_state.load(std::memory_order_acquire);
-	u32 waited = 0;
+	u64 waited = 0;
 	while (true)
 	{
 		if (value < 0)
 			return !IsDead(value); // STATE_SLEEPING or STATE_SPINNING, queue is empty!
-		if (waited > SPIN_TIME_NS && m_state.compare_exchange_weak(value, value | STATE_FLAG_WAITING_EMPTY, std::memory_order_acquire))
-			break;
-		waited += ShortSpin();
+		if (waited >= SPIN_TIME_NS)
+		{
+			if (m_state.compare_exchange_weak(value, value | STATE_FLAG_WAITING_EMPTY, std::memory_order_acquire))
+				break;
+			continue;
+		}
+		waited += ShortSpinOn(m_state, value, SPIN_TIME_NS - static_cast<u32>(waited));
 		value = m_state.load(std::memory_order_acquire);
 	}
 	pxAssertMsg(!(value & STATE_FLAG_WAITING_EMPTY), "Multiple threads attempted to wait for empty (not currently supported)");
@@ -135,6 +144,12 @@ void Threading::WorkSema::Kill()
 void Threading::WorkSema::Reset()
 {
 	m_state = STATE_RUNNING_0;
+}
+
+bool Threading::UserspaceSemaphore::TryWaitWithMonitor(u32 wait_ns)
+{
+	const s32 counter = m_counter.load(std::memory_order_relaxed);
+	return (counter > 0 || TryShortWaitForChange(m_counter, counter, wait_ns)) && TryWait();
 }
 
 #if !defined(__APPLE__) // macOS implementations are in DarwinThreads

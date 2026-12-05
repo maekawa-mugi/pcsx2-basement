@@ -7,12 +7,24 @@
 #include "VMManager.h"
 #include "Vif_Dynarec.h"
 
+#include "common/HostSys.h"
+
+#include <cstdlib>
+#include <cstring>
 #include <thread>
 
 VU_Thread vu1Thread;
 
 #define MTVU_ALWAYS_KICK 0
 #define MTVU_SYNC_MODE 0
+
+static constexpr u32 MTVU_MONITOR_WAIT_NS = 2000;
+
+void VU_Thread::WaitForXGkick()
+{
+	// TryWaitWithMonitor is a no-op on CPUs without WAITPKG, so this is always requested.
+	semaXGkick.Wait(MTVU_MONITOR_WAIT_NS);
+}
 
 // Rounds up a size in bytes for size in u32's
 static __fi u32 size_u32(u32 x) { return (x + 3) >> 2; }
@@ -141,7 +153,7 @@ void VU_Thread::ExecuteRingBuffer()
 
 	for (;;)
 	{
-		semaEvent.WaitForWork();
+		semaEvent.WaitForWork(MTVU_MONITOR_WAIT_NS);
 		if (m_shutdown_flag.load(std::memory_order_acquire))
 			break;
 
@@ -230,6 +242,8 @@ __ri void VU_Thread::WaitOnSize(s32 size, bool before_wrap)
 			break; // Enough free front space
 		{          // Let MTVU run to free up buffer space
 			KickStart();
+			if (TryShortWaitForChange(m_ato_read_pos, readPos, MTVU_MONITOR_WAIT_NS))
+				continue;
 			// Locking might trigger a full flush of the ring buffer. Yield
 			// will be more aggressive, and only flush the minimal size.
 			// Performance will be smoother but it will consume extra CPU cycle
@@ -440,7 +454,7 @@ bool VU_Thread::IsDone()
 void VU_Thread::WaitVU()
 {
 	MTVU_LOG("MTVU - WaitVU!");
-	semaEvent.WaitForEmpty();
+	semaEvent.WaitForEmpty(MTVU_MONITOR_WAIT_NS);
 }
 
 void VU_Thread::ExecuteVU(u32 vu_addr, u32 vif_top, u32 vif_itop, u32 fbrst)

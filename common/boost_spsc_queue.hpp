@@ -67,6 +67,8 @@ class ringbuffer_base
     const ringbuffer_base& operator=( const ringbuffer_base& ) = delete;
 
 public:
+    const std::atomic<size_t>& GetReadIndex() const { return read_index_; }
+
     ringbuffer_base(void):
         write_index_(0), read_index_(0), pending_pop_read_index(0)
     {

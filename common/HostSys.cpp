@@ -3,7 +3,17 @@
 
 #include "HostSys.h"
 #include "Console.h"
+#include "Threading.h"
 #include "VectorIntrin.h"
+
+#if defined(ARCH_X86) && !defined(_MSC_VER)
+#include <cpuid.h>
+#endif
+
+#include <algorithm>
+#include <array>
+#include <cstdlib>
+#include <cstring>
 
 #ifndef __APPLE__
 #include "cpuinfo.h"
@@ -97,6 +107,176 @@ u32 ShortSpin()
 
 	return time;
 }
+
+#ifdef ARCH_X86
+static std::array<u32, 4> ReadCPUID(u32 leaf)
+{
+#ifdef _MSC_VER
+	int regs[4];
+	__cpuidex(regs, static_cast<int>(leaf), 0);
+	return {static_cast<u32>(regs[0]), static_cast<u32>(regs[1]), static_cast<u32>(regs[2]), static_cast<u32>(regs[3])};
+#else
+	std::array<u32, 4> regs;
+	__cpuid_count(leaf, 0, regs[0], regs[1], regs[2], regs[3]);
+	return regs;
+#endif
+}
+
+static double DetectWaitpkgTscFrequency()
+{
+	if (ReadCPUID(0)[0] < 0x15 || (ReadCPUID(7)[2] & (1u << 5)) == 0 ||
+		ReadCPUID(0x80000000)[0] < 0x80000007 || (ReadCPUID(0x80000007)[3] & (1u << 8)) == 0)
+		return 0.0;
+
+	const auto [denominator, numerator, crystal_hz, reserved] = ReadCPUID(0x15);
+	if (denominator == 0 || numerator == 0 || crystal_hz == 0)
+		return 0.0;
+
+	return static_cast<double>(crystal_hz) * numerator / denominator;
+}
+
+static double GetWaitpkgTscFrequency()
+{
+	static const double frequency = DetectWaitpkgTscFrequency();
+	return frequency;
+}
+
+// WAITPKG paths are always on when the CPU reports WAITPKG + an invariant TSC with a known frequency
+// (e.g. Alder Lake). There is no env switch any more; CPUs without WAITPKG fall back to PAUSE.
+static double GetThrottleTpauseRatio()
+{
+	static const double ratio = GetWaitpkgTscFrequency() / GetTickFrequency();
+	return ratio;
+}
+
+static u64 GetGpuFenceTpauseTicks()
+{
+	static const u64 ticks = static_cast<u64>(GetWaitpkgTscFrequency() / 2000000.0); // 500 ns
+	return ticks;
+}
+
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((target("waitpkg")))
+#endif
+static void TpauseUntil(u64 deadline)
+{
+	_tpause(1, deadline); // C0.1 favors faster wakeup.
+}
+
+template <typename T>
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((target("waitpkg")))
+#endif
+static void UmwaitForChange(const std::atomic<T>& state, T expected, u64 ticks)
+{
+	_umonitor(const_cast<std::atomic<T>*>(&state));
+	// Arm the monitor before the recheck so a write racing with this wait cannot be missed.
+	std::atomic_signal_fence(std::memory_order_seq_cst);
+	if (state.load(std::memory_order_relaxed) == expected)
+		_umwait(1, __rdtsc() + ticks);
+}
+#endif
+
+void ShortWaitUntil(u64 deadline)
+{
+#ifdef ARCH_X86
+	const double tsc_ticks_per_host_tick = GetThrottleTpauseRatio();
+	if (tsc_ticks_per_host_tick > 0.0)
+	{
+		const u64 max_wait_ticks = GetTickFrequency() / 20000; // 50 us
+		const u64 spin_ticks = GetTickFrequency() / 500000; // 2 us
+		for (;;)
+		{
+			const u64 tsc = __rdtsc();
+			const u64 now = GetCPUTicks();
+			if (now >= deadline)
+				return;
+			if (deadline - now <= spin_ticks)
+				break;
+
+			// TPAUSE can return early. Keep the frame deadline in the host timer's clock domain.
+			const u64 remaining = std::min(deadline - now, max_wait_ticks);
+			TpauseUntil(tsc + static_cast<u64>(remaining * tsc_ticks_per_host_tick));
+		}
+		// ShortSpin calibrates on first use, which would overrun this final window.
+		while (GetCPUTicks() < deadline)
+			_mm_pause();
+		return;
+	}
+#endif
+	while (GetCPUTicks() < deadline)
+		ShortSpin();
+}
+
+void SleepUntilWithShortWait(u64 deadline, [[maybe_unused]] u64 short_wait_ticks)
+{
+#ifdef ARCH_X86
+	if (GetThrottleTpauseRatio() > 0.0)
+	{
+		const u64 now = GetCPUTicks();
+		if (deadline > now && deadline - now > short_wait_ticks)
+			Threading::SleepUntil(deadline - short_wait_ticks);
+		ShortWaitUntil(deadline);
+		return;
+	}
+#endif
+	Threading::SleepUntil(deadline);
+}
+
+bool IsGpuFenceTpauseEnabled()
+{
+#ifdef ARCH_X86
+	return GetGpuFenceTpauseTicks() != 0;
+#else
+	return false;
+#endif
+}
+
+void ShortGpuFenceSpin()
+{
+#ifdef ARCH_X86
+	if (const u64 ticks = GetGpuFenceTpauseTicks(); ticks != 0)
+	{
+		TpauseUntil(__rdtsc() + ticks);
+		return;
+	}
+#endif
+	ShortSpin();
+}
+
+u32 ShortSpinOn([[maybe_unused]] const std::atomic<s32>& state, [[maybe_unused]] s32 expected, [[maybe_unused]] u32 remaining_ns)
+{
+#ifdef ARCH_X86
+	static const double ticks_per_ns = GetWaitpkgTscFrequency() / 1000000000.0;
+	if (ticks_per_ns > 0.0)
+	{
+		const u64 start = GetCPUTicks();
+		const u32 wait_ns = std::min(remaining_ns, 50000u);
+		UmwaitForChange(state, expected, static_cast<u64>(wait_ns * ticks_per_ns));
+		// UMWAIT can return early after a notification, an interrupt, or an OS-imposed time limit.
+		const double elapsed_ns = (GetCPUTicks() - start) * (1000000000.0 / GetTickFrequency());
+		return static_cast<u32>(std::clamp(elapsed_ns, 1.0, static_cast<double>(remaining_ns)));
+	}
+#endif
+	return ShortSpin();
+}
+
+template <typename T>
+bool TryShortWaitForChange([[maybe_unused]] const std::atomic<T>& state, [[maybe_unused]] T expected, [[maybe_unused]] u32 wait_ns)
+{
+#ifdef ARCH_X86
+	static const double ticks_per_ns = GetWaitpkgTscFrequency() / 1000000000.0;
+	if (ticks_per_ns > 0.0)
+	{
+		UmwaitForChange(state, expected, static_cast<u64>(wait_ns * ticks_per_ns));
+		return state.load(std::memory_order_relaxed) != expected;
+	}
+#endif
+	return false;
+}
+
+template bool TryShortWaitForChange(const std::atomic<s32>&, s32, u32);
+template bool TryShortWaitForChange(const std::atomic<size_t>&, size_t, u32);
 
 static u32 GetSpinTime()
 {

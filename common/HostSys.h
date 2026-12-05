@@ -177,6 +177,21 @@ extern u64 GetAvailablePhysicalMemory();
 /// Spin for a short period of time (call while spinning waiting for a lock)
 /// Returns the approximate number of ns that passed
 extern u32 ShortSpin();
+/// Wait to a near deadline expressed in GetCPUTicks() units.
+extern void ShortWaitUntil(u64 deadline);
+/// Use the OS timer, optionally finishing the last short_wait_ticks with the hardware timer.
+extern void SleepUntilWithShortWait(u64 deadline, u64 short_wait_ticks);
+extern bool IsGpuFenceTpauseEnabled();
+/// Briefly pause before polling a GPU fence again.
+extern void ShortGpuFenceSpin();
+/// Briefly wait for a work queue state to change. The caller supplies a positive budget in ns.
+/// Returns the approximate number of ns that passed.
+extern u32 ShortSpinOn(const std::atomic<s32>& state, s32 expected, u32 remaining_ns);
+/// Use one timed hardware wait, returning true if the state changed. Unsupported hosts return false.
+template <typename T>
+bool TryShortWaitForChange(const std::atomic<T>& state, T expected, u32 wait_ns);
+extern template bool TryShortWaitForChange(const std::atomic<s32>&, s32, u32);
+extern template bool TryShortWaitForChange(const std::atomic<size_t>&, size_t, u32);
 /// Number of ns to spin for before sleeping a thread
 extern const u32 SPIN_TIME_NS;
 /// Like C abort() but adds the given message to the crashlog

@@ -2409,14 +2409,13 @@ void VMManager::Internal::Throttle(bool vsync_start)
 	}
 	else
 	{
-		// Sleep to an absolute deadline shortly before the frame end, then spin the rest with PAUSE.
+		// Sleep to an absolute deadline shortly before the frame end, then wait with PAUSE by default.
 		// The bare clock-read loop kept the SMT sibling (often a GS-SW or VU thread) starved and made
 		// up roughly a third of the EE thread's samples. Needs proper testing of pacing on each OS.
 		const u64 spin_ticks = GetTickFrequency() / 2000; // 0.5 ms
 		if (uExpectedEnd > iEnd + spin_ticks)
 			Threading::SleepUntil(uExpectedEnd - spin_ticks);
-		while (GetCPUTicks() < uExpectedEnd)
-			ShortSpin();
+		ShortWaitUntil(uExpectedEnd);
 	}
 
 	if (!vsync_start)
