@@ -74,6 +74,7 @@ emitterT u32* J32Rel(int cc, u32 to)
 ////////////////////////////////////////////////////
 emitterT void x86SetPtr(u8* ptr)
 {
+	x86Emitter::xInvalidateSimdCopyTracking();
 	x86Ptr = ptr;
 }
 
@@ -85,6 +86,7 @@ emitterT void x86SetPtr(u8* ptr)
 //
 void x86SetJ8(u8* j8)
 {
+	x86Emitter::xInvalidateSimdCopyTracking();
 	u32 jump = (x86Ptr - j8) - 1;
 
 	if (jump > 0x7f)
@@ -97,6 +99,7 @@ void x86SetJ8(u8* j8)
 
 void x86SetJ8A(u8* j8)
 {
+	x86Emitter::xInvalidateSimdCopyTracking();
 	u32 jump = (x86Ptr - j8) - 1;
 
 	if (jump > 0x7f)
@@ -123,11 +126,13 @@ void x86SetJ8A(u8* j8)
 ////////////////////////////////////////////////////
 emitterT void x86SetJ32(u32* j32)
 {
+	x86Emitter::xInvalidateSimdCopyTracking();
 	*j32 = (x86Ptr - (u8*)j32) - 4;
 }
 
 emitterT void x86SetJ32A(u32* j32)
 {
+	x86Emitter::xInvalidateSimdCopyTracking();
 	while ((uptr)x86Ptr & 0xf)
 		*x86Ptr++ = 0x90;
 	x86SetJ32(j32);

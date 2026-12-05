@@ -90,7 +90,7 @@ void mVUdispatcherAB(mV)
 		// Jump to Recompiled Code Block
 		xJMP(rax);
 
-		mVU.exitFunct = x86Ptr;
+		mVU.exitFunct = xGetPtr();
 
 		// Load EE's MXCSR state
 		if (mvuNeedsFPCRUpdate(mVU))
@@ -132,7 +132,7 @@ void mVUdispatcherCD(mV)
 		// Jump to Recompiled Code Block
 		xJMP(ptrNative[&mVU.resumePtrXG]);
 
-		mVU.exitFunctXG = x86Ptr;
+		mVU.exitFunctXG = xGetPtr();
 
 		// Backup Status Flag (other regs were backed up on xgkick)
 		xMOV(ptr32[&mVU.regs().micro_statusflags[0]], gprF0);
@@ -365,7 +365,7 @@ _mVUt void mVUcleanUp()
 {
 	microVU& mVU = mVUx;
 
-	mVU.prog.x86ptr = x86Ptr;
+	mVU.prog.x86ptr = xGetPtr();
 
 	if ((xGetPtr() < mVU.prog.x86start) || (xGetPtr() >= mVU.prog.x86end) ||
 		(mVU.coldNext > mVU.coldEnd - (mVUcacheSafeZone * _1mb)))

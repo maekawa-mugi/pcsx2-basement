@@ -173,6 +173,9 @@ namespace x86Emitter
 	extern void xAlignCallTarget();
 
 	extern u8* xGetPtr();
+	/// Forget the pending "movaps d, s" that EmitSimdOp could fold into the next AVX op. Must be called by
+	/// anything that records the current code address (jump targets, patch sites) without going through xGetPtr.
+	extern void xInvalidateSimdCopyTracking();
 	extern u8* xGetTextPtr();
 	extern u8* xGetDataPtr();
 	extern u8* xGetAlignedCallTarget();

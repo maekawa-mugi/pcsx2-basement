@@ -811,7 +811,7 @@ void* mVUcompile(microVU& mVU, u32 startPC, uptr pState)
 	const mVUDataPtrScope data_ptr_scope(mVU);
 	const mVUColdRegionScope cold_region_scope(mVU);
 	microFlagCycles mFC;
-	u8* thisPtr = x86Ptr;
+	u8* thisPtr = xGetPtr();
 	const u32 endCount = (((microRegInfo*)pState)->blockType) ? 1 : (mVU.microMemSize / 8);
 
 	// First Pass

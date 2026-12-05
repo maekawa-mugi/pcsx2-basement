@@ -4,6 +4,9 @@
 #include "common/emitter/internal.h"
 #include "common/VectorIntrin.h"
 
+#include <cstdlib>
+#include <type_traits>
+
 namespace x86Emitter
 {
 	__emitinline static u8 getSSE(SIMDInstructionInfo::Prefix prefix)
@@ -63,12 +66,148 @@ namespace x86Emitter
 		EmitSibMagic(dst, src, extraRIPOffset);
 	}
 
+	// AVX copy fusion. Callers (microVU's register allocator above all) write "movaps d, s; op d, d, x"
+	// because their ops are two-operand. VEX can do "op d, s, x" directly, so when a full-register copy is
+	// the instruction emitted immediately before such an op, the copy is taken back and its source becomes the
+	// op's first source. The copy is only forgotten (never moved), so nothing between the two can observe
+	// either register, and it is dropped whenever something may have taken the current code address as a
+	// jump target (see xInvalidateSimdCopyTracking). Needs proper testing; PCSX2_NO_COPY_FUSION=1 disables it.
+	namespace
+	{
+		struct SimdCopyTrack
+		{
+			u8* start;
+			u8* end; // x86Ptr right after the copy; nullptr when nothing is trackable
+			int dst;
+			int src;
+		};
+		thread_local SimdCopyTrack s_simd_copy = {};
+
+		bool CopyFusionEnabled()
+		{
+			static const bool enabled = [] {
+				const char* v = std::getenv("PCSX2_NO_COPY_FUSION");
+				return !(v && v[0] == '1');
+			}();
+			return enabled;
+		}
+	} // namespace
+
+	void xInvalidateSimdCopyTracking()
+	{
+		s_simd_copy.end = nullptr;
+	}
+
+	// movaps/movapd (0F 28 load form, 0F 29 store form) and movdqa/movdqu (0F 6F, 0F 7F) between two registers
+	// copy all 128 bits. Everything else flagged as a move (movd, movq, movss, pshufd, ...) does not.
+	__emitinline static bool IsFullCopyOpcode(const SIMDInstructionInfo& info, bool& load_form)
+	{
+		if (info.map != SIMDInstructionInfo::Map::M0F || info.w_bit || info.src_w || info.dst_w)
+			return false;
+		switch (info.opcode)
+		{
+			case 0x28:
+				load_form = true;
+				return info.prefix == SIMDInstructionInfo::Prefix::None || info.prefix == SIMDInstructionInfo::Prefix::P66;
+			case 0x29:
+				load_form = false;
+				return info.prefix == SIMDInstructionInfo::Prefix::None || info.prefix == SIMDInstructionInfo::Prefix::P66;
+			case 0x6f:
+				load_form = true;
+				return info.prefix == SIMDInstructionInfo::Prefix::P66 || info.prefix == SIMDInstructionInfo::Prefix::PF3;
+			case 0x7f:
+				load_form = false;
+				return info.prefix == SIMDInstructionInfo::Prefix::P66 || info.prefix == SIMDInstructionInfo::Prefix::PF3;
+			default:
+				return false;
+		}
+	}
+
+	// Register-source forms that write every bit of dst from src2 alone (pshufd/pshufhw/pshuflw).
+	__emitinline static bool IsFullWriteUnaryOpcode(const SIMDInstructionInfo& info)
+	{
+		return info.map == SIMDInstructionInfo::Map::M0F && info.opcode == 0x70 && !info.w_bit && !info.src_w && !info.dst_w;
+	}
+
 	template <typename S2>
 	__emitinline static void EmitSimdOp(SIMDInstructionInfo info, const xRegisterBase& dst, const xRegisterBase& src1, const S2& src2, int extraRIPOffset)
 	{
 		if (x86Emitter::use_avx)
 		{
-			EmitVEX(info, dst, info.is_mov ? 0 : src1.GetId(), src2, extraRIPOffset);
+			u8 vvvv = info.is_mov ? 0 : src1.GetId();
+			u8* const op_start = x86Ptr;
+			bool is_copy = false;
+			int copy_dst = 0, copy_src = 0;
+
+			if constexpr (std::is_base_of_v<xRegisterBase, S2>)
+			{
+				if (info.is_mov)
+				{
+					bool load_form = true;
+					if (dst.IsSIMD() && src2.IsSIMD() && dst.GetOperandSize() == 16 && src2.GetOperandSize() == 16 &&
+						dst.GetId() < 16 && src2.GetId() < 16 && dst.GetId() != src2.GetId() &&
+						IsFullCopyOpcode(info, load_form))
+					{
+						is_copy = true;
+						copy_dst = load_form ? dst.GetId() : src2.GetId();
+						copy_src = load_form ? src2.GetId() : dst.GetId();
+					}
+				}
+			}
+
+			if constexpr (std::is_base_of_v<xRegisterBase, S2>)
+			{
+				// "movaps d, s; unary d, d" (pshufd d, d, imm ...) reads only its source and overwrites all of d.
+				if (info.is_mov && s_simd_copy.end && s_simd_copy.end == op_start && src2.IsSIMD() &&
+					src2.GetOperandSize() == 16 && dst.IsSIMD() && dst.GetOperandSize() == 16 &&
+					dst.GetId() == src2.GetId() && s_simd_copy.dst == dst.GetId() && IsFullWriteUnaryOpcode(info) &&
+					CopyFusionEnabled())
+				{
+					const xRegisterSSE real_src(s_simd_copy.src);
+					x86Ptr = s_simd_copy.start;
+					s_simd_copy.end = nullptr;
+					EmitVEX(info, dst, 0, real_src, extraRIPOffset);
+					return;
+				}
+			}
+
+			if (!info.is_mov && s_simd_copy.end && s_simd_copy.end == op_start &&
+				dst.IsSIMD() && dst.GetOperandSize() == 16 && src1.GetId() == dst.GetId() &&
+				s_simd_copy.dst == dst.GetId() && CopyFusionEnabled())
+			{
+				bool src2_is_dst = false;
+				if constexpr (std::is_base_of_v<xRegisterBase, S2>)
+					src2_is_dst = src2.IsSIMD() && src2.GetId() == dst.GetId();
+				if (!src2_is_dst)
+				{
+					x86Ptr = s_simd_copy.start;
+					vvvv = static_cast<u8>(s_simd_copy.src);
+					s_simd_copy.end = nullptr;
+					EmitVEX(info, dst, vvvv, src2, extraRIPOffset);
+					return;
+				}
+			}
+
+			// Commutative op whose operands arrived swapped (EmitSIMDImpl puts a low register first to save a VEX
+			// byte): "movaps d, s; op d, x, d" -> "op d, x, s".
+			if constexpr (std::is_base_of_v<xRegisterBase, S2>)
+			{
+				if (!info.is_mov && info.is_commutative && s_simd_copy.end && s_simd_copy.end == op_start &&
+					dst.IsSIMD() && dst.GetOperandSize() == 16 && src2.IsSIMD() && src2.GetOperandSize() == 16 &&
+					src2.GetId() == dst.GetId() && src1.GetId() != dst.GetId() && s_simd_copy.dst == dst.GetId() &&
+					CopyFusionEnabled())
+				{
+					const xRegisterSSE real_src(s_simd_copy.src);
+					x86Ptr = s_simd_copy.start;
+					s_simd_copy.end = nullptr;
+					EmitVEX(info, dst, vvvv, real_src, extraRIPOffset);
+					return;
+				}
+			}
+
+			EmitVEX(info, dst, vvvv, src2, extraRIPOffset);
+			if (is_copy)
+				s_simd_copy = {op_start, x86Ptr, copy_dst, copy_src};
 		}
 		else
 		{
@@ -87,6 +226,17 @@ namespace x86Emitter
 		pxAssert(!info.is_mov);
 		if (x86Emitter::use_avx)
 		{
+			// "movaps d, s; vpsrad d, d, imm" -> "vpsrad d, s, imm" (see EmitSimdOp).
+			if (s_simd_copy.end && s_simd_copy.end == x86Ptr && dst.IsSIMD() && dst.GetOperandSize() == 16 &&
+				src1.IsSIMD() && src1.GetOperandSize() == 16 && dst.GetId() == src1.GetId() &&
+				s_simd_copy.dst == dst.GetId() && CopyFusionEnabled())
+			{
+				const xRegisterSSE real_src(s_simd_copy.src);
+				x86Ptr = s_simd_copy.start;
+				s_simd_copy.end = nullptr;
+				EmitVEX(info, info.ext, dst.GetId(), real_src, extraRipOffset);
+				return;
+			}
 			EmitVEX(info, info.ext, dst.GetId(), src1, extraRipOffset);
 		}
 		else
@@ -142,6 +292,9 @@ namespace x86Emitter
 		pxAssertMsg(!info.is_commutative, "I don't think any blend instructions are commutative...");
 		if (x86Emitter::use_avx)
 		{
+			// The mask register is read after the copy, so it must not be the register the copy wrote.
+			if (src3.GetId() == dst.GetId())
+				xInvalidateSimdCopyTracking();
 			EmitSimdOp(info, dst, src1, src2, 1);
 			xWrite8(src3.GetId() << 4);
 		}
@@ -160,6 +313,9 @@ namespace x86Emitter
 		pxAssertMsg(!info.is_commutative, "I don't think any blend instructions are commutative...");
 		if (x86Emitter::use_avx)
 		{
+			// The mask register is read after the copy, so it must not be the register the copy wrote.
+			if (src3.GetId() == dst.GetId())
+				xInvalidateSimdCopyTracking();
 			EmitSimdOp(info, dst, src1, src2, 1);
 			xWrite8(src3.GetId() << 4);
 		}

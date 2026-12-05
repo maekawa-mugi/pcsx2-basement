@@ -1016,6 +1016,7 @@ const xRegister32
 	// a need to change the storage class system for the x86Ptr 'under the hood.'
 	__emitinline void xSetPtr(void* ptr)
 	{
+		xInvalidateSimdCopyTracking();
 		x86Ptr = (u8*)ptr;
 	}
 
@@ -1042,6 +1043,8 @@ const xRegister32
 	// a need to change the storage class system for the x86Ptr 'under the hood.'
 	__emitinline u8* xGetPtr()
 	{
+		// The address may become a jump target or be patched later; see xInvalidateSimdCopyTracking.
+		xInvalidateSimdCopyTracking();
 		return x86Ptr;
 	}
 
@@ -1053,6 +1056,7 @@ const xRegister32
 
 	__emitinline void xAlignPtr(uint bytes)
 	{
+		xInvalidateSimdCopyTracking();
 		// forward align
 		x86Ptr = (u8*)(((uptr)x86Ptr + bytes - 1) & ~(uptr)(bytes - 1));
 	}
@@ -1080,6 +1084,7 @@ const xRegister32
 	__emitinline u8* xGetAlignedCallTarget()
 	{
 		xAlignCallTarget();
+		xInvalidateSimdCopyTracking();
 		return x86Ptr;
 	}
 

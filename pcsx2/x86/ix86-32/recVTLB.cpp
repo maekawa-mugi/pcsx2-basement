@@ -2282,7 +2282,7 @@ void vtlb_DynV2P()
 
 void vtlb_DynPatchLoadStore(uptr code_address, u32 code_size, uptr slow_path)
 {
-	x86Ptr = reinterpret_cast<u8*>(code_address);
+	xSetPtr(reinterpret_cast<u8*>(code_address));
 	xJMP(reinterpret_cast<const void*>(slow_path));
 
 	pxAssertRel(static_cast<u32>(reinterpret_cast<uptr>(x86Ptr) - code_address) <= code_size,
@@ -2445,7 +2445,7 @@ void vtlb_DynBackpatchLoadStore(uptr code_address, u32 code_size, u32 guest_pc, 
 	recEndThunk();
 
 	// backpatch to a jump to the slowmem handler
-	x86Ptr = (u8*)code_address;
+	xSetPtr((u8*)code_address);
 	xJMP(thunk);
 
 	// fill the rest of it with nops, if any
