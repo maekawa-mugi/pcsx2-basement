@@ -1661,6 +1661,9 @@
     <ClInclude Include="IPU\IPU_MultiISA.h">
       <Filter>System\Ps2\IPU</Filter>
     </ClInclude>
+    <ClInclude Include="IPU\IPUIdctAVX2.h">
+      <Filter>System\Ps2\IPU</Filter>
+    </ClInclude>
     <ClInclude Include="IPU\yuv2rgb.h">
       <Filter>System\Ps2\IPU</Filter>
     </ClInclude>

@@ -16,6 +16,7 @@
 #ifdef _M_X86
 #include "common/emitter/x86types.h"
 #include "x86/InterpreterAVX512.h"
+#include "IPU/IPUIdctAVX2.h"
 #include "cpuinfo.h"
 #endif
 
@@ -220,6 +221,12 @@ __fi static void BUTTERFLY(int& t0, int& t1, int w0, int w1, int d0, int d1)
 
 __ri static void IDCT_Block(s16* block)
 {
+#if _M_SSE >= 0x501
+	// Same data flow as the scalar code below in 32-bit lanes; bit-identical (tools/ipu-idct-test).
+	IPUIdctAVX2::IDCT_Block(block);
+	return;
+#endif
+
 	for (int i = 0; i < 8; i++)
 	{
 		s16* const rblock = block + 8 * i;

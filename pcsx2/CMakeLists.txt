@@ -784,6 +784,7 @@ set(pcsx2IPUHeaders
 	IPU/IPU.h
 	IPU/IPU_Fifo.h
 	IPU/IPU_MultiISA.h
+	IPU/IPUIdctAVX2.h
 	IPU/IPUdma.h
 	IPU/mpeg2_vlc.h
 	IPU/yuv2rgb.h

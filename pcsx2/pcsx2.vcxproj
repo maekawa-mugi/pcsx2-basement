@@ -1123,6 +1123,7 @@
     <ClInclude Include="Ipu\IPU.h" />
     <ClInclude Include="Ipu\IPU_Fifo.h" />
     <ClInclude Include="Ipu\IPU_MultiISA.h" />
+    <ClInclude Include="Ipu\IPUIdctAVX2.h" />
     <ClInclude Include="Ipu\yuv2rgb.h" />
     <ClInclude Include="GS.h" />
     <ClInclude Include="DebugTools\Debug.h" />
