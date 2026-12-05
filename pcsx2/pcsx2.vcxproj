@@ -696,6 +696,9 @@
       <PrecompiledHeader>Create</PrecompiledHeader>
       <PrecompiledHeaderOutputFile>$(IntDir)pcsx2_avx512.pch</PrecompiledHeaderOutputFile>
     </ClCompile>
+    <ClCompile Include="x86\InterpreterAVX2.cpp">
+      <ExcludedFromBuild Condition="'$(Platform)'!='x64'">true</ExcludedFromBuild>
+    </ClCompile>
     <ClCompile Include="x86\InterpreterAVX512.cpp">
       <ExcludedFromBuild Condition="'$(Platform)'!='x64'">true</ExcludedFromBuild>
       <EnableEnhancedInstructionSet>AdvancedVectorExtensions512</EnableEnhancedInstructionSet>
@@ -1088,6 +1091,7 @@
     <ClInclude Include="x86\microVU_UpperSoft.inl" />
     <ClInclude Include="x86\MMIAVX512.inl" />
     <ClInclude Include="x86\InterpreterAVX512.h" />
+    <ClInclude Include="x86\IPUDitherTables.h" />
     <ClInclude Include="x86\AVX512Profile.h" />
     <ClInclude Include="x86\SoftFloatEmitter.h" />
     <ClInclude Include="x86\R5900_Profiler.h" />

@@ -1035,6 +1035,7 @@ set(pcsx2WindowsSources
 
 # x86 sources
 set(pcsx2x86Sources
+	x86/InterpreterAVX2.cpp
 	x86/InterpreterAVX512.cpp
 	x86/AVX512Profile.cpp
 	x86/BaseblockEx.cpp
@@ -1094,6 +1095,7 @@ set(pcsx2x86Headers
 	x86/microVU_UpperSoft.inl
 	x86/MMIAVX512.inl
 	x86/InterpreterAVX512.h
+	x86/IPUDitherTables.h
 	x86/AVX512Profile.h
 	x86/newVif.h
 	x86/SoftFloatEmitter.h

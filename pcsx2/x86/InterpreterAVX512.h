@@ -36,6 +36,11 @@ namespace InterpreterAVX2
 	void UnpackSV(void* dst, const void* source, u32 count, u32 format, bool is_unsigned, u32 cl, u32 wl);
 } // namespace InterpreterAVX2
 
+namespace InterpreterAVXVNNI
+{
+	void VQ(const void* rgb16, const void* clut, u8* indx4);
+}
+
 namespace R5900::Interpreter::OpcodeImpl::MMI
 {
 	void PLZCW_AVX512();

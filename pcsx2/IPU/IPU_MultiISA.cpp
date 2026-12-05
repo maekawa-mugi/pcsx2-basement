@@ -18,6 +18,9 @@
 #include "x86/InterpreterAVX512.h"
 #include "IPU/IPUIdctAVX2.h"
 #include "cpuinfo.h"
+
+#include <cstdlib>
+#include <cstring>
 #endif
 
 // the IPU is fixed to 16 byte strides (128-bit / QWC resolution):
@@ -2010,7 +2013,14 @@ __fi static void ipu_vq(macroblock_rgb16& rgb16, u8* indx4)
 	}
 	if (cpuinfo_has_x86_avx2())
 	{
-		InterpreterAVX2::VQ(&rgb16, g_ipu_vqclut, indx4);
+		static const bool use_avx_vnni = [] {
+			const char* env = std::getenv("PCSX2_IPU_AVX_VNNI");
+			return env && std::strcmp(env, "1") == 0 && cpuinfo_has_x86_avxvnni();
+		}();
+		if (use_avx_vnni)
+			InterpreterAVXVNNI::VQ(&rgb16, g_ipu_vqclut, indx4);
+		else
+			InterpreterAVX2::VQ(&rgb16, g_ipu_vqclut, indx4);
 		return;
 	}
 #endif
