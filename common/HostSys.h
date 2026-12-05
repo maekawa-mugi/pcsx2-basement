@@ -192,6 +192,12 @@ template <typename T>
 bool TryShortWaitForChange(const std::atomic<T>& state, T expected, u32 wait_ns);
 extern template bool TryShortWaitForChange(const std::atomic<s32>&, s32, u32);
 extern template bool TryShortWaitForChange(const std::atomic<size_t>&, size_t, u32);
+/// Hint that the cache lines fully covered by [ptr, ptr + bytes) were just written for another core to read
+/// (CLDEMOTE, Alder Lake and later). Partially covered edge lines are left alone since the producer may still
+/// write them. No-op on hosts without CLDEMOTE. Only demotes a small number of lines per call.
+extern void DemoteWrittenLines(const void* ptr, size_t bytes);
+/// PREFETCHW the (at most 4) cache lines covering [ptr, ptr + bytes), for the producer's next ring slots.
+extern void PrefetchRingForWrite(const void* ptr, size_t bytes);
 /// Number of ns to spin for before sleeping a thread
 extern const u32 SPIN_TIME_NS;
 /// Like C abort() but adds the given message to the crashlog

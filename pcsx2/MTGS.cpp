@@ -700,7 +700,12 @@ void MTGS::SendDataPacket()
 	PacketTagType& tag = (PacketTagType&)RingBuffer[s_packet_startpos];
 	tag.data[0] = actualSize;
 
+	// Push the finished packet's full cache lines toward the MTGS core's reach (CLDEMOTE; no-op if unsupported).
+	if (s_packet_writepos > s_packet_startpos)
+		DemoteWrittenLines(&RingBuffer[s_packet_startpos], (s_packet_writepos - s_packet_startpos) * sizeof(u128));
+
 	s_WritePos.store(s_packet_writepos, std::memory_order_release);
+	PrefetchRingForWrite(&RingBuffer[s_packet_writepos], 4 * 64); // next slots, last read by the MTGS core
 
 	if (IsDevBuild && EmuConfig.GS.SynchronousMTGS) [[unlikely]]
 	{

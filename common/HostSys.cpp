@@ -278,6 +278,66 @@ bool TryShortWaitForChange([[maybe_unused]] const std::atomic<T>& state, [[maybe
 template bool TryShortWaitForChange(const std::atomic<s32>&, s32, u32);
 template bool TryShortWaitForChange(const std::atomic<size_t>&, size_t, u32);
 
+#ifdef ARCH_X86
+static bool HasCldemote()
+{
+	// PCSX2_NO_CLDEMOTE=1 turns it off for A/B timing.
+	static const bool has = ReadCPUID(0)[0] >= 7 && (ReadCPUID(7)[2] & (1u << 25)) != 0 && !std::getenv("PCSX2_NO_CLDEMOTE");
+	return has;
+}
+
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((target("cldemote")))
+#endif
+static void DemoteLines(uintptr_t first, uintptr_t end)
+{
+	for (uintptr_t line = first; line < end; line += 64)
+		_cldemote(reinterpret_cast<const void*>(line));
+}
+#endif
+
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((target("prfchw")))
+#endif
+static void PrefetchLinesW(uintptr_t first, uintptr_t end)
+{
+	for (uintptr_t line = first; line < end; line += 64)
+		_m_prefetchw(reinterpret_cast<const void*>(line));
+}
+
+void PrefetchRingForWrite([[maybe_unused]] const void* ptr, [[maybe_unused]] size_t bytes)
+{
+#ifdef ARCH_X86
+	// PREFETCHW (CPUID 0x80000001 ECX[8]) pulls the next ring slots in exclusive state so the producer's
+	// stores do not wait on an ownership request to the consumer core. Needs proper testing.
+	// PCSX2_NO_PREFETCHW=1 turns it off for A/B timing.
+	static const bool has = ReadCPUID(0x80000000)[0] >= 0x80000001 && (ReadCPUID(0x80000001)[2] & (1u << 8)) != 0 &&
+	                        !std::getenv("PCSX2_NO_PREFETCHW");
+	if (!has) [[unlikely]]
+		return;
+	const uintptr_t begin = reinterpret_cast<uintptr_t>(ptr) & ~uintptr_t(63);
+	const uintptr_t end = (reinterpret_cast<uintptr_t>(ptr) + bytes + 63) & ~uintptr_t(63);
+	PrefetchLinesW(begin, std::min<uintptr_t>(end, begin + 4 * 64));
+#endif
+}
+
+void DemoteWrittenLines([[maybe_unused]] const void* ptr, [[maybe_unused]] size_t bytes)
+{
+#ifdef ARCH_X86
+	// Needs proper testing: demoting lines the consumer is not about to read just costs a later re-fetch.
+	if (!HasCldemote()) [[unlikely]]
+		return;
+	constexpr size_t max_lines = 8;
+	const uintptr_t begin = reinterpret_cast<uintptr_t>(ptr);
+	const uintptr_t first = (begin + 63) & ~uintptr_t(63);
+	uintptr_t end = (begin + bytes) & ~uintptr_t(63);
+	if (end <= first)
+		return;
+	end = std::min<uintptr_t>(end, first + max_lines * 64);
+	DemoteLines(first, end);
+#endif
+}
+
 static u32 GetSpinTime()
 {
 	if (char* req = getenv("WAIT_SPIN_MICROSECONDS"))

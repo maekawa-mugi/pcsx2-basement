@@ -294,7 +294,15 @@ __fi u32* VU_Thread::GetWritePtr()
 
 __fi void VU_Thread::CommitWritePos()
 {
+	// Only the EE thread writes m_ato_write_pos, so a relaxed read gives the previous commit point.
+	// Demote the newly written full lines for the MTVU core (CLDEMOTE; no-op if unsupported). Needs proper testing.
+	const int prev_write_pos = m_ato_write_pos.load(std::memory_order_relaxed);
+	if (m_write_pos > prev_write_pos)
+		DemoteWrittenLines(&buffer[prev_write_pos], static_cast<size_t>(m_write_pos - prev_write_pos) * sizeof(u32));
+
 	m_ato_write_pos.store(m_write_pos, std::memory_order_release);
+	if (m_write_pos < buffer_size - 64)
+		PrefetchRingForWrite(&buffer[m_write_pos], 2 * 64);
 
 	if (MTVU_ALWAYS_KICK)
 		KickStart();
