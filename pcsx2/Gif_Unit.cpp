@@ -203,7 +203,9 @@ bool SaveStateBase::gifPathFreeze(u32 path)
 	}
 	u8* bufferPtr = gifPath.buffer; // Backup current buffer ptr
 	Freeze(gifPath.mtvu.fakePackets);
-	FreezeMem(&gifPath, sizeof(gifPath) - sizeof(gifPath.mtvu));
+	// Everything before 'mtvu' in the layout the save state format was defined with. Not sizeof(gifPath) -
+	// sizeof(mtvu): mtvu is cache-line aligned now, so the padding in front of it must not be saved.
+	FreezeMem(&gifPath, (offsetof(Gif_Path, state) + sizeof(gifPath.state) + 7) & ~static_cast<size_t>(7));
 	FreezeMem(bufferPtr, gifPath.curSize);
 	gifPath.buffer = bufferPtr;
 	if (!IsSaving())

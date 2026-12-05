@@ -35,7 +35,11 @@ public:
 	alignas(16)  vifStruct        vif;
 	alignas(16)  VIFregisters     vifRegs;
 	Threading::UserspaceSemaphore semaXGkick;
-	std::atomic<unsigned int> vuCycles[4]; // Used for VU cycle stealing hack
+	// The VU thread writes vuCycles at the end of every program while the EE thread polls mtvuInterrupts
+	// (Get_MTVUChanges) on nearly every MTVU call; keep the two groups, and the VU thread's own vif state, on
+	// separate cache lines so the EE thread's poll is not a miss caused by unrelated VU thread stores.
+	// Needs proper testing; measured on I.Q Remix+ and MGS3 (EE/VU thread ms both lower).
+	alignas(__cachelinesize) std::atomic<unsigned int> vuCycles[4]; // Used for VU cycle stealing hack
 	u32 vuCycleIdx;  // Used for VU cycle stealing hack
 	u32 vuFBRST;
 
@@ -47,7 +51,7 @@ public:
 		InterruptFlagVUTBit = 1 << 4,
 	};
 
-	std::atomic<u32> mtvuInterrupts; // Used for GS Signal, Finish etc, plus VU End/T-Bit
+	alignas(__cachelinesize) std::atomic<u32> mtvuInterrupts; // Used for GS Signal, Finish etc, plus VU End/T-Bit
 	std::atomic<u64> gsLabel; // Used for GS Label command
 	std::atomic<u64> gsSignal; // Used for GS Signal command
 
@@ -75,6 +79,9 @@ public:
 
 	// Waits till MTVU is done processing
 	void WaitVU();
+
+	// Called by MTGS after releasing its ring lock.
+	void WaitForXGkick();
 
 	void Get_MTVUChanges();
 

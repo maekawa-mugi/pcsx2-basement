@@ -194,12 +194,14 @@ static __fi void incTag(u32& offset, u32& size, u32 incAmount)
 
 struct Gif_Path_MTVU
 {
-	u32 fakePackets; // Fake packets pending to be sent to MTGS
+	// fakePackets is polled by the EE thread (isDone / ExecuteGSPacket) while the MTVU thread writes the rest of
+	// the path state and the packet queue; keep it on its own cache line. Needs proper testing.
+	alignas(64) u32 fakePackets; // Fake packets pending to be sent to MTGS
 	GS_Packet fakePacket;
 	// Set a size based on MTGS but keep a factor 2 to avoid too waste to much
 	// memory overhead. Note the struct is instantied 3 times (for each gif
 	// path)
-	ringbuffer_base<GS_Packet, MTGS::RingBufferSize / 2> gsPackQueue;
+	alignas(64) ringbuffer_base<GS_Packet, MTGS::RingBufferSize / 2> gsPackQueue;
 	Gif_Path_MTVU() { Reset(); }
 	void Reset()
 	{
