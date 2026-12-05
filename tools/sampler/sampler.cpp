@@ -275,6 +275,47 @@ int main(int argc, char** argv)
 			for (int i = 0; i < 12 && i < static_cast<int>(jv.size()); i++)
 				std::printf("  %5.1f%%  0x%llx\n", 100.0 * jv[i].second / s.total, jv[i].first << 22);
 		}
+		if (const char* dump_dir = std::getenv("SAMPLER_DUMPJIT"))
+		{
+			// Dump the 64KB pages that hold the most JIT samples (code bytes + per-address counts), so the
+			// sample-weighted instruction mix can be computed offline with a disassembler.
+			std::map<unsigned long long, unsigned long long> page_samples;
+			for (auto& [rip, n] : s.hist)
+			{
+				IMAGEHLP_MODULE64 jm = {sizeof(jm)};
+				if (!SymGetModuleInfo64(proc, rip, &jm))
+					page_samples[rip >> 16] += n;
+			}
+			std::vector<std::pair<unsigned long long, unsigned long long>> pv(page_samples.begin(), page_samples.end());
+			std::sort(pv.begin(), pv.end(), [](auto& a, auto& b) { return a.second > b.second; });
+			char path[512];
+			std::snprintf(path, sizeof(path), "%s\\t%lu.counts.txt", dump_dir, tid);
+			FILE* cf = std::fopen(path, "w");
+			for (int i = 0; i < 40 && i < static_cast<int>(pv.size()); i++)
+			{
+				const unsigned long long base = pv[i].first << 16;
+				std::vector<unsigned char> mem(0x10000);
+				SIZE_T got = 0;
+				if (!ReadProcessMemory(proc, reinterpret_cast<LPCVOID>(base), mem.data(), mem.size(), &got) || got == 0)
+					continue;
+				std::snprintf(path, sizeof(path), "%s\\t%lu_%llx.bin", dump_dir, tid, base);
+				if (FILE* bf = std::fopen(path, "wb"))
+				{
+					std::fwrite(mem.data(), 1, got, bf);
+					std::fclose(bf);
+				}
+			}
+			if (cf)
+			{
+				for (auto& [rip, n] : s.hist)
+				{
+					IMAGEHLP_MODULE64 jm = {sizeof(jm)};
+					if (!SymGetModuleInfo64(proc, rip, &jm))
+						std::fprintf(cf, "%llx %u\n", rip, static_cast<unsigned>(n));
+				}
+				std::fclose(cf);
+			}
+		}
 		std::printf("  -- hottest addresses --\n");
 		const char* naddr_env = std::getenv("SAMPLER_ADDRS");
 		const int naddr = naddr_env ? std::atoi(naddr_env) : 6;
