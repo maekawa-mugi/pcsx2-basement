@@ -27,7 +27,14 @@
 #include "common/StringUtil.h"
 #include "common/Threading.h"
 
+#ifdef ARCH_X86
+#include "common/VectorIntrin.h"
+#include "cpuinfo.h"
+#endif
+
 #include <cctype>
+#include <cstdlib>
+#include <cstring>
 #include <ctime>
 #ifndef _WIN32
 #include <time.h>
@@ -1103,6 +1110,29 @@ void cdvdNewDiskCB()
 	}
 }
 
+#ifdef ARCH_X86
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((target("avx2,gfni")))
+#endif
+static int RotateSectorBytesGfni(u8* data, int size, int shift, u8 key)
+{
+	u64 matrix = 0;
+	for (int bit = 0; bit < 8; ++bit)
+		matrix |= u64(1) << ((7 - bit) * 8 + ((bit + shift) & 7));
+
+	const __m256i rotation = _mm256_set1_epi64x(matrix);
+	const __m256i xor_key = _mm256_set1_epi8(static_cast<char>(key));
+	int i = 0;
+	for (; i <= size - 32; i += 32)
+	{
+		const __m256i bytes = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(data + i));
+		const __m256i rotated = _mm256_gf2p8affine_epi64_epi8(_mm256_xor_si256(bytes, xor_key), rotation, 0);
+		_mm256_storeu_si256(reinterpret_cast<__m256i*>(data + i), rotated);
+	}
+	return i;
+}
+#endif
+
 static void mechaDecryptBytes(u32 madr, int size)
 {
 	int shiftAmount = (cdvd.decSet >> 4) & 7;
@@ -1111,6 +1141,21 @@ static void mechaDecryptBytes(u32 madr, int size)
 
 	u8* curval = iopPhysMem(madr);
 	int i = 0;
+
+#ifdef ARCH_X86
+	if (doShift && shiftAmount != 0 && size >= 32)
+	{
+		static const bool use_gfni = [] {
+			const char* env = std::getenv("PCSX2_CDVD_GFNI");
+			return env && std::strcmp(env, "1") == 0 && cpuinfo_has_x86_avx2() && cpuinfo_has_x86_gfni();
+		}();
+		if (use_gfni)
+		{
+			i = RotateSectorBytesGfni(curval, size, shiftAmount, doXor ? cdvd.Key[4] : 0);
+			curval += i;
+		}
+	}
+#endif
 
 	// Eight bytes at a time (SWAR): XOR with the broadcast key, then rotate each byte right by shiftAmount.
 	// Same result as the byte loop below, which handles the tail (ANN-06/07, needs proper testing).
