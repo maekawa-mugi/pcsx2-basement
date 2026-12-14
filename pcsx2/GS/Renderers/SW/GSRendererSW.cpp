@@ -11,6 +11,8 @@
 #include "GS/Renderers/SW/GSNewCodeGenerator.h"
 #endif
 
+#include <float.h>
+
 MULTI_ISA_UNSHARED_IMPL;
 
 GSRenderer* CURRENT_ISA::makeGSRendererSW(int threads)

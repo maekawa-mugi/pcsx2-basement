@@ -407,7 +407,9 @@ void MADDA_S() {
 	}
 	else
 	{
-		_FAValf_ += fpuDouble( _FsValUl_ ) * fpuDouble( _FtValUl_ );
+		FPRreg temp;
+		temp.f = fpuDouble(_FsValUl_) * fpuDouble(_FtValUl_);
+		_FAValf_ = fpuDouble(_FAValUl_) + fpuDouble(temp.UL);
 		fpuRegs.ACCflag = checkOverflow( _FAValUl_, FPUflagO | FPUflagSO);
 		if (fpuRegs.ACCflag) return;
 		checkUnderflow( _FAValUl_, FPUflagU | FPUflagSU);
@@ -468,7 +470,9 @@ void MSUBA_S() {
 	}
 	else
 	{
-		_FAValf_ -= fpuDouble( _FsValUl_ ) * fpuDouble( _FtValUl_ );
+		FPRreg temp;
+		temp.f = fpuDouble(_FsValUl_) * fpuDouble(_FtValUl_);
+		_FAValf_ = fpuDouble(_FAValUl_) - fpuDouble(temp.UL);
 		fpuRegs.ACCflag = checkOverflow( _FAValUl_, FPUflagO | FPUflagSO);
 		if (fpuRegs.ACCflag) return;
 		checkUnderflow( _FAValUl_, FPUflagU | FPUflagSU);
@@ -546,7 +550,7 @@ void RSQRT_S() {
 		}
 		else
 		{
-			_FdValf_ = fpuDouble( _FsValUl_ ) / sqrt( fabs( fpuDouble( _FtValUl_ ) ) );
+			_FdValf_ = fpuDouble( _FsValUl_ ) / sqrtf( fabs( fpuDouble( _FtValUl_ ) ) );
 		}
 
 		if (checkOverflow( _FdValUl_, 0)) return;
@@ -573,7 +577,7 @@ void SQRT_S() {
 		if ( ( _FtValUl_ & 0x7F800000 ) == 0 ) // If Ft = +/-0
 			_FdValUl_ = 0; // result is 0
 		else
-			_FdValf_ = sqrt( fabs( fpuDouble( _FtValUl_ ) ) );
+			_FdValf_ = sqrtf( fabs( fpuDouble( _FtValUl_ ) ) );
 	}
 }
 
