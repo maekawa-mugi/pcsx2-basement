@@ -1186,6 +1186,11 @@ bool Patch::IsGloballyToggleablePatch(const PatchInfo& patch_info)
 	return patch_info.name == WS_PATCH_NAME || patch_info.name == NI_PATCH_NAME;
 }
 
+bool Patch::HasDynamicPatches()
+{
+	return !s_active_pnach_dynamic_patches.empty() || !s_active_gamedb_dynamic_patches.empty();
+}
+
 void Patch::ApplyDynamicPatches(u32 pc)
 {
 	for (const auto& dynpatch : s_active_pnach_dynamic_patches)

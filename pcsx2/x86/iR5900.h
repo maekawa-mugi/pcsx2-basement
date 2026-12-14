@@ -72,6 +72,11 @@ bool TrySwapDelaySlot(u32 rs, u32 rt, u32 rd, bool allow_loadstore);
 void SaveBranchState();
 void LoadBranchState();
 
+// Block joining: a conditional branch whose fallthrough stays in the same block.
+void recFlushBranchDirty(int memory_gpr = -1);
+void recSaveBranchPoint();
+void recRestoreBranchPoint();
+void recBranchNotTaken();
 void recProfileEEOp(const char* name);
 
 void recompileNextInstruction(bool delayslot, bool swapped_delay_slot);

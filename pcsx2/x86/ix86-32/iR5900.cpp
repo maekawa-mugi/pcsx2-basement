@@ -28,9 +28,16 @@
 #include "common/Perf.h"
 #include "common/Timer.h"
 
+#include "EECarry.h"
+#include "EEIntegerEmitter.h"
+#include "EETierEmitter.h"
+#include "EEWaitLoop.h"
+
 #include <algorithm>
 #include <array>
 #include <deque>
+#include <map>
+#include <unordered_set>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -133,7 +140,7 @@ static EEINST* s_psaveInstInfo = nullptr;
 
 static u32 s_savenBlockCycles = 0;
 
-static void iBranchTest(u32 newpc = 0xffffffff);
+static void iBranchTest(u32 newpc = 0xffffffff, bool register_exit = false);
 static void ClearRecLUT(BASEBLOCK* base, int count);
 static u32 scaleblockcycles();
 static void recExitExecution();
@@ -766,8 +773,506 @@ static constexpr u32 CODE_CHECK_ARENA_WORDS = 1u << 20; // 4 MiB
 alignas(32) static u32 s_code_check_expected[CODE_CHECK_ARENA_WORDS];
 static u32 s_code_check_expected_used = 0;
 
+// The generated code embeds Site pointers. Keep even invalidated sites alive until
+// the entire code cache is retired (an SMC store can invalidate its own block).
+static std::deque<EETier::Site> s_tier_sites;
+static std::unordered_map<u32, EETier::Plan> s_tier_pending;
+static EETier::Plan s_tier_plan;
+static bool s_tier_enabled = false;
+
+// Experiment: compile a conditional branch and the block after it as one, so that
+// the fallthrough edge keeps host registers and constants. The range stays
+// contiguous, so invalidation works as for any block. Needs proper testing.
+static bool s_join_enabled = false;
+static bool s_join_defer = false;
+static bool s_join_measure = false;
+static bool s_join_force_exit = false;
+static struct
+{
+	u64 entries, continued, exits, dirty, bytes;
+} s_join_stats{};
+static u32 s_join_pc = 0; // Start of the joined second block, 0 once it is reached.
+static u32 s_join_segment = 0; // Start of the part being compiled.
+static u32 s_join_count = 0;
+static struct
+{
+	decltype(x86regs) x86;
+	decltype(xmmregs) xmm;
+	decltype(g_cpuConstRegs) consts;
+	u32 has_const;
+	u32 flushed_const;
+} s_join_state;
+static u32 s_tier_direct = 0;
+static u32 s_tier_generic = 0;
+static u32 s_tier_deopts = 0;
+static bool s_carry_enabled = false;
+static bool s_ir_enabled = false;
+static int s_ir_diag = -1;
+static u32 s_ir_input = 0, s_ir_output = 0, s_ir_bytes = 0;
+static EECarry::Links s_carry_links;
+static u8* recCarryAdapter(u32 from, u32 to, u8* body, u32 live_in);
+static std::deque<u32> s_carry_counts;
+static u32 s_carry_blocks = 0;
+
+// Measurement only (PCSX2_EE_TIER_COUNT=1): execution counts of the carry paths.
+// Nothing is emitted when it is off. Needs proper testing on real games.
+enum : u32
+{
+	CountEntry, // Entries through the block's own entry point.
+	CountBody, // Carry blocks: all executions, including linked entries.
+	CountEvent, // Carry blocks: exits to the event test.
+	CountSpill, // Carry blocks: exits which wrote the registers back.
+	CountExit0, // Other blocks: exits to the first and second static target.
+	CountExit1,
+	CountSlots,
+};
+struct CountRecord
+{
+	u32 pc;
+	u32 size;
+	u32 reasons;
+	bool carry;
+	u32 detail; // EECarry::Detail and the gate bits below.
+	u32 target[2] = {}; // Static exit targets, 0 if unused.
+	u32 loop_words[16] = {}; // Instructions of a block which branches to itself.
+	u32 terminator = 0; // Instruction before the delay slot, to tell the kind of exit.
+};
+enum : u32
+{
+	GateOutsideRam = 1 << 16,
+	GatePageCross = 1 << 17,
+	GateGameFix = 1 << 18,
+	GateWaitLoop = 1 << 19,
+	GatePatches = 1 << 20,
+	GateBreakpoint = 1 << 21,
+	GateSplit = 1 << 22, // Block split before an existing block or at a page end.
+	GateSkipped = 1 << 23, // Replaced by a speed hack.
+	GateHook = 1 << 24, // Entry hook or manual code check.
+};
+static constexpr u32 COUNT_RECORDS = 1u << 17;
+static u64 s_exec_counts[COUNT_RECORDS][CountSlots]; // RIP-relative from JIT code.
+static u64 s_adapter_count = 0;
+static std::vector<CountRecord> s_count_records; // One per compilation.
+static u32 s_count_dropped = 0;
+static bool s_count_enabled = false;
+static s32 s_count_record = -1;
+// Where recTryCarry() expects the emitter: the block start, or just past the counter.
+static const u8* s_count_start = nullptr;
+
+static void recCount(u32 slot)
+{
+	if (s_count_record >= 0)
+		xADD(ptr64[&s_exec_counts[s_count_record][slot]], 1);
+}
+
+// Counts a static exit. Flags must be dead at the call site.
+static void recCountExit(u32 target)
+{
+	if (s_count_record < 0)
+		return;
+	CountRecord& record = s_count_records[s_count_record];
+	for (u32 i = 0; i < 2; i++)
+	{
+		if (!record.target[i] || record.target[i] == target)
+		{
+			record.target[i] = target;
+			recCount(CountExit0 + i);
+			if (const void* word = PSM(s_nEndBlock - 8))
+				std::memcpy(&record.terminator, word, sizeof(u32));
+			const void* words = PSM(s_pCurBlockEx->startpc);
+			if (HWADDR(target) == record.pc && words)
+			{
+				const u32 size = std::min<u32>((HWADDR(s_nEndBlock) - record.pc) / 4, std::size(record.loop_words));
+				std::memcpy(record.loop_words, words, size * sizeof(u32));
+			}
+			return;
+		}
+	}
+}
+
+enum class ExitKind
+{
+	Conditional,
+	Likely,
+	Jump,
+	Split, // No branch: the block was cut short.
+};
+
+static ExitKind recClassifyExit(u32 word)
+{
+	const u32 op = word >> 26;
+	const u32 rs = (word >> 21) & 0x1f;
+	const u32 rt = (word >> 16) & 0x1f;
+	if (op == 2 || op == 3)
+		return ExitKind::Jump;
+	if ((op >= 4 && op <= 7) || (op == 1 && (rt & 0xe) == 0))
+		return ExitKind::Conditional;
+	if ((op >= 20 && op <= 23) || (op == 1 && (rt & 0xe) == 2))
+		return ExitKind::Likely;
+	if (op == 1 && (rt & 0xc) == 0x10)
+		return (rt & 2) ? ExitKind::Likely : ExitKind::Conditional;
+	if (op >= 16 && op <= 18 && rs == 8)
+		return (rt & 2) ? ExitKind::Likely : ExitKind::Conditional;
+	return ExitKind::Split;
+}
+
+// How often execution leaves a block along one heavily used static edge: the
+// upper bound of what joining two blocks could remove. Needs proper testing.
+static void recReportEdges(u64 executions)
+{
+	std::map<std::pair<u32, u32>, u64> edges;
+	std::map<u32, u64> exits;
+	for (size_t i = 0; i < s_count_records.size(); i++)
+	{
+		const CountRecord& record = s_count_records[i];
+		for (u32 side = 0; side < 2; side++)
+		{
+			const u64 count = s_exec_counts[i][CountExit0 + side];
+			if (!count)
+				continue;
+			edges[{record.pc, HWADDR(record.target[side])}] += count;
+			exits[record.pc] += count;
+		}
+	}
+
+	// Blocks branching to themselves, split by whether the wait loop hack sees them.
+	u64 self = 0, self_insts = 0, wait = 0, wait_insts = 0;
+	std::map<u32, std::pair<u64, size_t>> loops;
+	for (size_t i = 0; i < s_count_records.size(); i++)
+	{
+		const CountRecord& record = s_count_records[i];
+		for (u32 side = 0; side < 2; side++)
+		{
+			const u64 count = s_exec_counts[i][CountExit0 + side];
+			if (!count || HWADDR(record.target[side]) != record.pc)
+				continue;
+			const bool waits = (record.detail & GateWaitLoop) != 0;
+			(waits ? wait : self) += count;
+			(waits ? wait_insts : self_insts) += count * record.size;
+			if (!waits)
+			{
+				auto& loop = loops[record.pc];
+				loop.first += count;
+				loop.second = i;
+			}
+		}
+	}
+	Console.WriteLn("[EE Count] self executions=%llu insts=%llu waitloop_executions=%llu waitloop_insts=%llu",
+		static_cast<unsigned long long>(self), static_cast<unsigned long long>(self_insts),
+		static_cast<unsigned long long>(wait), static_cast<unsigned long long>(wait_insts));
+	std::vector<std::pair<u32, std::pair<u64, size_t>>> hot(loops.begin(), loops.end());
+	const size_t hot_top = std::min<size_t>(hot.size(), 8);
+	std::partial_sort(hot.begin(), hot.begin() + hot_top, hot.end(),
+		[](const auto& a, const auto& b) { return a.second.first > b.second.first; });
+	for (size_t i = 0; i < hot_top; i++)
+	{
+		const CountRecord& record = s_count_records[hot[i].second.second];
+		std::string words;
+		for (u32 j = 0; j < std::min<u32>(record.size, std::size(record.loop_words)); j++)
+			words += fmt::format(" {:08x}", record.loop_words[j]);
+		Console.WriteLn("[EE Count] loop pc=%08x count=%llu size=%u words=%s", hot[i].first,
+			static_cast<unsigned long long>(hot[i].second.first), record.size, words.c_str());
+	}
+
+	u64 total = 0, biased = 0, biased_same_page = 0, biased_self = 0;
+	for (const auto& [source, count] : exits)
+		total += count;
+	for (const auto& [edge, count] : edges)
+	{
+		if (count * 100 < exits[edge.first] * 95)
+			continue;
+		biased += count;
+		if (edge.first == edge.second)
+			biased_self += count;
+		if ((edge.first >> 12) == (edge.second >> 12) && edge.first != edge.second)
+			biased_same_page += count;
+	}
+	Console.WriteLn("[EE Count] exits executions=%llu static=%llu biased=%llu biased_same_page=%llu biased_self=%llu",
+		static_cast<unsigned long long>(executions), static_cast<unsigned long long>(total),
+		static_cast<unsigned long long>(biased), static_cast<unsigned long long>(biased_same_page),
+		static_cast<unsigned long long>(biased_self));
+
+	// Which of those edges a join could follow. A fallthrough successor keeps the
+	// joined block one contiguous range; any other successor does not.
+	std::unordered_set<u32> self_loops;
+	for (const auto& [edge, count] : edges)
+	{
+		if (edge.first == edge.second)
+			self_loops.insert(edge.first);
+	}
+	u64 fall = 0, fall_biased = 0, taken_biased = 0, jump_biased = 0, split_biased = 0, likely_biased = 0;
+	for (size_t i = 0; i < s_count_records.size(); i++)
+	{
+		const CountRecord& record = s_count_records[i];
+		const ExitKind kind = recClassifyExit(record.terminator);
+		for (u32 side = 0; side < 2; side++)
+		{
+			const u64 count = s_exec_counts[i][CountExit0 + side];
+			const u32 target = HWADDR(record.target[side]);
+			if (!count || self_loops.count(record.pc) || self_loops.count(target) || (record.pc >> 12) != (target >> 12))
+				continue;
+			const bool fallthrough = target == record.pc + record.size * 4;
+			const bool biased_edge = count * 100 >= exits[record.pc] * 95;
+			if (kind == ExitKind::Conditional && fallthrough)
+			{
+				fall += count;
+				fall_biased += biased_edge ? count : 0;
+			}
+			else if (biased_edge)
+			{
+				(kind == ExitKind::Conditional ? taken_biased :
+					kind == ExitKind::Jump     ? jump_biased :
+					kind == ExitKind::Likely   ? likely_biased :
+												 split_biased) += count;
+			}
+		}
+	}
+	Console.WriteLn("[EE Count] shape fall=%llu fall_biased=%llu taken_biased=%llu jump_biased=%llu split_biased=%llu likely_biased=%llu",
+		static_cast<unsigned long long>(fall), static_cast<unsigned long long>(fall_biased),
+		static_cast<unsigned long long>(taken_biased), static_cast<unsigned long long>(jump_biased),
+		static_cast<unsigned long long>(split_biased), static_cast<unsigned long long>(likely_biased));
+
+	std::vector<std::pair<std::pair<u32, u32>, u64>> sorted(edges.begin(), edges.end());
+	const size_t top = std::min<size_t>(sorted.size(), 32);
+	std::partial_sort(sorted.begin(), sorted.begin() + top, sorted.end(),
+		[](const auto& a, const auto& b) { return a.second > b.second; });
+	for (size_t i = 0; i < top; i++)
+		Console.WriteLn("[EE Count] edge from=%08x to=%08x count=%llu", sorted[i].first.first, sorted[i].first.second,
+			static_cast<unsigned long long>(sorted[i].second));
+}
+
+static void recReportCounts()
+{
+	if (s_count_records.empty())
+		return;
+
+	struct Block
+	{
+		u64 executions = 0;
+		u32 reasons = 0;
+		bool carry = false;
+	};
+	std::unordered_map<u32, Block> blocks;
+	u64 totals[CountSlots] = {};
+	u64 normal = 0, weight = 0;
+	u64 by_reason[32] = {}, by_reason_insts[32] = {};
+	std::map<std::pair<u32, u32>, std::pair<u64, u64>> combos;
+	for (size_t i = 0; i < s_count_records.size(); i++)
+	{
+		const CountRecord& record = s_count_records[i];
+		const u64* counts = s_exec_counts[i];
+		const u64 executions = counts[record.carry ? CountBody : CountEntry];
+		for (u32 slot = 0; slot < CountSlots; slot++)
+			totals[slot] += (record.carry || slot != CountEntry) ? counts[slot] : 0;
+		if (!record.carry)
+			normal += executions;
+		weight += executions;
+		by_reason[record.reasons] += executions;
+		by_reason_insts[record.reasons] += executions * record.size;
+		if (executions)
+		{
+			auto& combo = combos[{record.reasons, record.detail}];
+			combo.first += executions;
+			combo.second += executions * record.size;
+		}
+		Block& block = blocks[record.pc];
+		block.executions += executions;
+		block.reasons = record.reasons;
+		block.carry |= record.carry;
+	}
+
+	Console.WriteLn("[EE Count] records=%zu dropped=%u executions=%llu normal=%llu carry_entry=%llu carry_body=%llu "
+					"event=%llu spill=%llu adapter=%llu",
+		s_count_records.size(), s_count_dropped, static_cast<unsigned long long>(weight),
+		static_cast<unsigned long long>(normal), static_cast<unsigned long long>(totals[CountEntry]),
+		static_cast<unsigned long long>(totals[CountBody]), static_cast<unsigned long long>(totals[CountEvent]),
+		static_cast<unsigned long long>(totals[CountSpill]), static_cast<unsigned long long>(s_adapter_count));
+	// Mask bits: 1 memory, 2 delay slot, 4 GPR count, 8 other, 16 recompiler gate; 0 is eligible.
+	// With the gate bit the others say what else would still reject the block.
+	for (u32 reasons = 0; reasons < 32; reasons++)
+	{
+		if (by_reason[reasons])
+			Console.WriteLn("[EE Count] reasons=%u executions=%llu insts=%llu", reasons,
+				static_cast<unsigned long long>(by_reason[reasons]), static_cast<unsigned long long>(by_reason_insts[reasons]));
+	}
+
+	recReportEdges(weight);
+
+	// For offline analysis of which extensions would unlock the most.
+	for (const auto& [key, value] : combos)
+		Console.WriteLn("[EE Count] combo reasons=%u detail=%u executions=%llu insts=%llu", key.first, key.second,
+			static_cast<unsigned long long>(value.first), static_cast<unsigned long long>(value.second));
+
+	std::vector<std::pair<u32, Block>> sorted(blocks.begin(), blocks.end());
+	const size_t top = std::min<size_t>(sorted.size(), 32);
+	std::partial_sort(sorted.begin(), sorted.begin() + top, sorted.end(),
+		[](const auto& a, const auto& b) { return a.second.executions > b.second.executions; });
+	for (size_t i = 0; i < top; i++)
+		Console.WriteLn("[EE Count] pc=%08x executions=%llu reasons=%u carry=%d", sorted[i].first,
+			static_cast<unsigned long long>(sorted[i].second.executions), sorted[i].second.reasons, sorted[i].second.carry);
+}
+
+static bool recAtJoinBranch()
+{
+	// pc is after the delay slot, or at it when the slot is about to be recompiled.
+	return s_join_pc && (pc == s_join_pc || pc + 4 == s_join_pc);
+}
+
+void recFlushBranchDirty(int memory_gpr)
+{
+	if (!s_join_defer || !recAtJoinBranch())
+		_eeFlushAllDirty();
+	else if (memory_gpr >= 0)
+		_deleteGPRtoXMMreg(memory_gpr, DELETE_REG_FLUSH);
+}
+
+void recSaveBranchPoint()
+{
+	if (!recAtJoinBranch())
+		return;
+	std::memcpy(s_join_state.x86, x86regs, sizeof(x86regs));
+	std::memcpy(s_join_state.xmm, xmmregs, sizeof(xmmregs));
+	std::memcpy(s_join_state.consts, g_cpuConstRegs, sizeof(g_cpuConstRegs));
+	s_join_state.has_const = g_cpuHasConstReg;
+	s_join_state.flushed_const = g_cpuFlushedConstReg;
+}
+
+// The taken exit freed every allocation; the fallthrough still has them.
+void recRestoreBranchPoint()
+{
+	if (!recAtJoinBranch())
+		return;
+	std::memcpy(x86regs, s_join_state.x86, sizeof(x86regs));
+	std::memcpy(xmmregs, s_join_state.xmm, sizeof(xmmregs));
+	std::memcpy(g_cpuConstRegs, s_join_state.consts, sizeof(g_cpuConstRegs));
+	g_cpuHasConstReg = s_join_state.has_const;
+	g_cpuFlushedConstReg = s_join_state.flushed_const;
+}
+
+void recBranchNotTaken()
+{
+	if (!s_join_pc || pc != s_join_pc)
+	{
+		SetBranchImm(pc);
+		return;
+	}
+
+	if (!s_join_defer)
+		_eeFlushAllDirty();
+	if (x86regs[rax.GetId()].inuse)
+		_freeX86reg(rax.GetId());
+	xMOV(rax, ptr64[&cpuRegs.cycle]);
+	xADD(rax, scaleblockcycles());
+	xMOV(ptr64[&cpuRegs.cycle], rax);
+	xSUB(rax, ptr64[&cpuRegs.nextEventCycle]);
+	// Exercise the same writeback path on every fallthrough in diagnostic
+	// runs. Recheck the real deadline after flushing, which can clobber rax.
+	if (s_join_force_exit)
+		xXOR(eax, eax);
+	xForwardJS32 proceed;
+	if (s_join_defer)
+	{
+		// The taken exit already consumed its snapshot. Preserve the post-slot
+		// mappings and dirty bits across emission of the event-only stores.
+		recSaveBranchPoint();
+		_eeFlushAllDirty();
+		recRestoreBranchPoint();
+	}
+	if (s_join_measure)
+		xADD(ptr64[&s_join_stats.exits], 1);
+	xMOV(ptr32[&cpuRegs.pc], pc);
+	if (s_join_force_exit)
+	{
+		xMOV(rax, ptr64[&cpuRegs.cycle]);
+		xSUB(rax, ptr64[&cpuRegs.nextEventCycle]);
+		xJS(DispatcherReg);
+	}
+	xJMP((void*)DispatcherEvent);
+	proceed.SetTarget();
+	if (s_join_measure)
+	{
+		// Pending mappings, not a net store count: a later eviction may
+		// still write the same register before the next guest definition.
+		int dirty = std::popcount(g_cpuHasConstReg & ~g_cpuFlushedConstReg & ~1u);
+		for (const auto& reg : x86regs)
+			dirty += reg.inuse && (reg.mode & MODE_WRITE);
+		for (const auto& reg : xmmregs)
+			dirty += reg.inuse && (reg.mode & MODE_WRITE);
+		xADD(ptr64[&s_join_stats.continued], 1);
+		if (dirty)
+			xADD(ptr64[&s_join_stats.dirty], dirty);
+	}
+
+	// From here the second block starts as it would on its own.
+	g_branch = 0;
+	s_nBlockCycles = 0;
+	s_nBlockInterlocked = false;
+	s_join_segment = pc;
+	s_join_pc = 0;
+	s_join_count++;
+}
+
+static void recResetTiers()
+{
+	recReportCounts();
+	if (s_join_count)
+		Console.WriteLn("[EE Join] joined=%u", s_join_count);
+	if (s_join_measure && s_join_stats.entries)
+		Console.WriteLn("[EE Join Stats] entries=%llu continued=%llu exits=%llu dirty=%llu bytes=%llu",
+			static_cast<unsigned long long>(s_join_stats.entries), static_cast<unsigned long long>(s_join_stats.continued),
+			static_cast<unsigned long long>(s_join_stats.exits), static_cast<unsigned long long>(s_join_stats.dirty),
+			static_cast<unsigned long long>(s_join_stats.bytes));
+	s_join_stats = {};
+	s_join_count = 0;
+	std::memset(s_exec_counts, 0, s_count_records.size() * sizeof(s_exec_counts[0]));
+	s_count_records.clear();
+	s_count_record = -1;
+	s_count_dropped = 0;
+	s_adapter_count = 0;
+	if (s_ir_input)
+		Console.WriteLn("[EE IR] input=%u output=%u body_bytes=%u", s_ir_input, s_ir_output, s_ir_bytes);
+	s_ir_input = s_ir_output = s_ir_bytes = 0;
+	if (!s_carry_counts.empty())
+		Console.WriteLn("[EE Carry] candidates=%zu compiled=%u links=%u adapted=%u", s_carry_counts.size(), s_carry_blocks,
+			s_carry_links.linked, s_carry_links.adapted);
+	s_carry_links = {};
+	s_carry_counts.clear();
+	s_carry_blocks = 0;
+	if (!s_tier_sites.empty())
+		Console.WriteLn("[EE Tiered] sites=%zu direct=%u generic=%u deopts=%u", s_tier_sites.size(),
+			s_tier_direct, s_tier_generic, s_tier_deopts);
+	s_tier_direct = s_tier_generic = s_tier_deopts = 0;
+	s_tier_sites.clear();
+	s_tier_pending.clear();
+}
+
 static void recResetRaw()
 {
+	recResetTiers();
+	// Tier 4 unless overridden; PCSX2_EE_TIERED=0 turns tiering off.
+	// Only tested on Windows so far; needs proper testing elsewhere.
+	const char* tier_env = std::getenv("PCSX2_EE_TIERED");
+	const char* tier = (tier_env && tier_env[0]) ? tier_env : "4";
+	s_tier_enabled = tier[0] >= '1' && tier[0] <= '4' && !tier[1] && !EmuConfig.Cpu.EnableExperimentalEETLB;
+	s_carry_enabled = s_tier_enabled && tier[0] >= '2';
+	s_ir_enabled = s_carry_enabled && tier[0] == '4';
+	const char* ir_diag = std::getenv("PCSX2_EE_IR_DIAG");
+	s_ir_diag = s_ir_enabled && ir_diag && ir_diag[0] >= '0' && ir_diag[0] <= '3' && !ir_diag[1] ? ir_diag[0] - '0' : -1;
+	if (s_carry_enabled && tier[0] >= '3')
+		s_carry_links.adapt = recCarryAdapter;
+	const char* count = std::getenv("PCSX2_EE_TIER_COUNT");
+	s_count_enabled = count && count[0] == '1' && !count[1] && !EmuConfig.Cpu.EnableExperimentalEETLB;
+
+	// Off while counting, whose records describe single blocks, and with the hacks
+	// that look at where a block starts or ends.
+	const char* join = std::getenv("PCSX2_EE_JOIN");
+	s_join_defer = join && join[0] == '2' && !join[1];
+	s_join_enabled = (s_join_defer || (join && join[0] == '1' && !join[1])) && !s_count_enabled && !EmuConfig.Cpu.EnableExperimentalEETLB &&
+	                 !EmuConfig.Gamefixes.GoemonTlbHack && !CHECK_SKIPMPEGHACK;
+	const char* diag = std::getenv("PCSX2_EE_JOIN_DIAG");
+	s_join_force_exit = s_join_enabled && diag && std::strcmp(diag, "force") == 0;
+	s_join_measure = !s_count_enabled && !EmuConfig.Cpu.EnableExperimentalEETLB &&
+		(s_join_force_exit || (diag && std::strcmp(diag, "count") == 0));
 	if (!EmuConfig.Cpu.EnableExperimentalEETLB)
 		Console.WriteLn(Color_StrongBlack, "EE/iR5900 Recompiler Reset");
 	FullTLBStats::Add(FullTLBStats::JitResets);
@@ -833,6 +1338,7 @@ static void recResetRaw()
 
 void recShutdown()
 {
+	recResetTiers();
 	s_full_tlb_rec_pages.clear();
 	s_rec_lut_uses_full_tlb = false;
 	recRAMCopy.deallocate();
@@ -1020,6 +1526,8 @@ void recClear(u32 addr, u32 size)
 		lowerextent = std::min(lowerextent, blockstart);
 		upperextent = std::max(upperextent, blockend);
 		pblock->SetFnptr((uptr)JITCompile);
+		if (s_carry_enabled)
+			s_carry_links.Remove(blockstart);
 
 		blockidx--;
 	}
@@ -1122,7 +1630,7 @@ void SetBranchReg()
 	xForwardJNZ32 unaligned;
 
 	iFlushCall(FLUSH_EVERYTHING);
-	iBranchTest();
+	iBranchTest(0xffffffff, true);
 
 	unaligned.SetTarget();
 	xFastCall((const void*)recError, 1);
@@ -1137,6 +1645,7 @@ void SetBranchImm(u32 imm)
 	// end the current block
 	iFlushCall(FLUSH_EVERYTHING);
 	xMOV(ptr32[&cpuRegs.pc], imm);
+	recCountExit(imm);
 	iBranchTest(imm);
 }
 
@@ -1691,17 +2200,40 @@ u32 scaleblockcycles_clear()
 	return scaled;
 }
 
-// Generates dynarec code for Event tests followed by a block dispatch (branch).
-// Parameters:
-//   newpc - address to jump to at the end of the block.  If newpc == 0xffffffff then
-//   the jump is assumed to be to a register (dynamic).  For any other value the
-//   jump is assumed to be static, in which case the block will be "hardlinked" after
-//   the first time it's dispatched.
-//
-//   noDispatch - When set true, then jump to Dispatcher.  Used by the recs
-//   for blocks which perform exception checks without branching (it's enabled by
-//   setting "g_branch = 2";
-static void iBranchTest(u32 newpc)
+static void recSampleExit(EETier::Site* site)
+{
+	const bool deopt = site->plan.mode == EETier::Mode::Direct;
+	if (!site->Sample(cpuRegs.pc, Ps2MemSize::ExposedRam))
+		return;
+
+	const int index = recBlocks.Index(site->source);
+	const BASEBLOCKEX* block = recBlocks[index];
+	if (!block || block->startpc != site->source || block->fnptr != site->owner)
+		return;
+
+	if (deopt)
+		s_tier_deopts++;
+	// Retire only this version. The next entry (including a self-edge) will
+	// recompile from guest memory through JITCompile and relink incoming edges.
+	s_tier_pending[site->source] = site->plan;
+	PC_GETBLOCK(site->source)->SetFnptr((uptr)JITCompile);
+	if (s_carry_enabled)
+		s_carry_links.Remove(site->source);
+	recBlocks.Remove(index, index);
+}
+
+static void recEmitTieredExit()
+{
+	const u32 source = s_pCurBlockEx->startpc;
+	if (s_tier_plan.mode == EETier::Mode::Direct)
+		s_tier_direct++;
+
+	auto& site = s_tier_sites.emplace_back(EETier::Site{source, s_pCurBlockEx->fnptr, s_tier_plan});
+	EETier::EmitExit(site, recBlocks, &cpuRegs.pc, DispatcherReg, recSampleExit);
+}
+
+// Only JR/JALR exits are eligible. Exception paths also use the dynamic PC sentinel.
+static void iBranchTest(u32 newpc, bool register_exit)
 {
 	// Check the Event scheduler if our "cycle target" has been reached.
 	// Equiv code to:
@@ -1724,6 +2256,17 @@ static void iBranchTest(u32 newpc)
 		xADD(rax, scaleblockcycles());
 		xMOV(ptr64[&cpuRegs.cycle], rax); // update cycles
 		xSUB(rax, ptr64[&cpuRegs.nextEventCycle]);
+
+		if (register_exit && s_tier_enabled && s_pCurBlockEx->startpc < Ps2MemSize::ExposedRam)
+		{
+			if (s_tier_plan.mode != EETier::Mode::Generic)
+			{
+				xJNS(DispatcherEvent);
+				recEmitTieredExit();
+				return;
+			}
+			s_tier_generic++;
+		}
 
 		if (newpc == 0xffffffff)
 			xJS(DispatcherReg);
@@ -3167,6 +3710,249 @@ void FullTLBStats::MaybeReport()
 	g_compile_ticks = 0;
 }
 
+static void recPromoteCarry(u32 start)
+{
+	// Invoked at the original entry, before any guest instruction has run.
+	const int index = recBlocks.Index(start);
+	if (index < 0 || recBlocks[index]->startpc != start)
+		return;
+	s_tier_pending[start] = {EETier::Mode::Carry};
+	PC_GETBLOCK(start)->SetFnptr((uptr)JITCompile);
+	recBlocks.Remove(index, index);
+}
+
+static u8* recCarryAdapter(u32 from, u32 to, u8* body, u32 live_in)
+{
+	// A popular destination may resolve many incoming edges at once. Leave
+	// the code cache's normal 64 KiB safety margin for finishing this block.
+	u8* entry = xGetPtr();
+	if (entry >= recPtrEnd)
+		return nullptr;
+	if (s_count_enabled)
+		xADD(ptr64[&s_adapter_count], 1);
+	EECarry::Transfer(from, to,
+		[](int guest, int host) { xMOV(ptr64[&cpuRegs.GPR.r[guest]], xRegister64(host)); },
+		[](int dst, int src) { xMOV(xRegister64(dst), xRegister64(src)); },
+		[](int host, int guest) { xMOV(xRegister64(host), ptr64[&cpuRegs.GPR.r[guest]]); }, live_in);
+	xJMP(body);
+	return entry;
+}
+
+static s32* recCarryExit(const EECarry::Block& block, u32 target)
+{
+	// The sign flag comes from the same cycle comparison as iBranchTest.
+	// Invalidated and incompatible successors fall through to the spill path.
+	xCMP(rax, ptr64[&cpuRegs.nextEventCycle]);
+	s32* link = xJcc32(Jcc_Signed);
+	// Only MOVs before the second JS: preserve the scheduler comparison.
+	xMOV(ptr64[&cpuRegs.cycle], rax);
+	for (u32 mask = block.mask; mask; mask &= mask - 1)
+	{
+		const int reg = std::countr_zero(mask);
+		xMOV(ptr64[&cpuRegs.GPR.r[reg]], xRegister64(block.Host(reg)));
+	}
+	xMOV(ptr32[&cpuRegs.pc], target);
+	if (s_count_record < 0)
+	{
+		recBlocks.Link(target, xJcc32(Jcc_Signed));
+		xJMP(DispatcherEvent);
+		return link;
+	}
+	// The counters clobber flags, so branch before touching them.
+	xForwardJS32 ordinary;
+	recCount(CountEvent);
+	xJMP(DispatcherEvent);
+	ordinary.SetTarget();
+	recCount(CountSpill);
+	recBlocks.Link(target, xJcc32());
+	return link;
+}
+
+static void recCarryALU(const EECarry::Block& block, u32 word)
+{
+	const unsigned rs = (word >> 21) & 31;
+	const unsigned rt = (word >> 16) & 31;
+	const unsigned op = word >> 26;
+	const unsigned rd = op ? rt : (word >> 11) & 31;
+	const xRegister64 dst(block.Host(rd));
+	// Preserve the old right operand for instructions such as SUBU rt, rs, rt.
+	const xRegister64 out = (!op && rd == rt && rs != rt) ? rcx : dst;
+	const xRegister32 low(out.Id);
+	if (!rs)
+		xXOR(low, low);
+	else
+		xMOV(out, xRegister64(block.Host(rs)));
+
+	switch (op)
+	{
+		case 9:
+			xADD(low, static_cast<s16>(word));
+			xMOVSX(out, low);
+			break;
+		case 25: xADD(out, static_cast<s16>(word)); break;
+		case 12: xAND(low, word & 0xffff); break;
+		case 13: xOR(out, word & 0xffff); break;
+		case 14: xXOR(out, word & 0xffff); break;
+		case 0:
+		{
+			const unsigned fn = word & 63;
+			if (rt)
+			{
+				const xRegister64 rhs(block.Host(rt));
+				switch (fn)
+				{
+					case 0x21: xADD(low, xRegister32(rhs.Id)); break;
+					case 0x23: xSUB(low, xRegister32(rhs.Id)); break;
+					case 0x24: xAND(out, rhs); break;
+					case 0x25: xOR(out, rhs); break;
+					case 0x26: xXOR(out, rhs); break;
+					case 0x2d: xADD(out, rhs); break;
+					case 0x2f: xSUB(out, rhs); break;
+				}
+			}
+			else if (fn == 0x24)
+				xXOR(low, low);
+			if (fn == 0x21 || fn == 0x23)
+				xMOVSX(out, low);
+			xMOV(dst, out);
+			break;
+		}
+	}
+}
+
+// The conditions on a carry block which do not depend on its instruction words.
+// Returns the Gate bits which forbid it.
+static u32 recCarryGate(u32 start, u32 branch_to)
+{
+	u32 gate = 0;
+	if (start >= Ps2MemSize::ExposedRam ||
+		branch_to >= Ps2MemSize::ExposedRam || s_nEndBlock >= Ps2MemSize::ExposedRam)
+		gate |= GateOutsideRam;
+	if ((start >> 12) != ((s_nEndBlock - 1) >> 12))
+		gate |= GatePageCross;
+	if (EmuConfig.Gamefixes.GoemonTlbHack)
+		gate |= GateGameFix;
+	if (s_nBlockFF && EmuConfig.Speedhacks.WaitLoop)
+		gate |= GateWaitLoop;
+	if (EmuConfig.EnablePatches && Patch::HasDynamicPatches())
+		gate |= GatePatches;
+	for (u32 addr = start; addr < s_nEndBlock; addr += 4)
+	{
+		if (isBreakpointNeeded(addr) || isMemcheckNeeded(addr))
+			return gate | GateBreakpoint;
+	}
+	return gate;
+}
+
+static void recCarryReasons(CountRecord& record, u32 start, u32 gate)
+{
+	// Without tier 2 or above, report what tier 4 would accept.
+	// Indirect exits have no static target (-1); leave those to Classify().
+	gate |= recCarryGate(start, s_branchTo == 0xffffffff ? 0 : s_branchTo);
+	record.reasons = gate ? EECarry::RejectGate : 0;
+	record.detail = gate;
+	const u32* words = static_cast<const u32*>(PSM(start));
+	if (!words)
+		return;
+	const u32 count = (s_nEndBlock - start) / 4;
+	const bool extended = !s_carry_enabled || s_carry_links.adapt != nullptr;
+	const bool shifts = !s_carry_enabled || s_ir_enabled;
+	record.reasons |= EECarry::Classify(words, count, extended, shifts);
+	record.detail |= EECarry::Details(words, count, extended, shifts);
+}
+
+static bool recTryCarry(u32 start)
+{
+	// Never bypass an entry hook, a manual code check or a debugger stop.
+	if (!s_carry_enabled || xGetPtr() != s_count_start || recCarryGate(start, s_branchTo))
+		return false;
+
+	const u32 count = (s_nEndBlock - start) / 4;
+	const u32* words = static_cast<const u32*>(PSM(start));
+	EECarry::Block block;
+	if (!block.Decode(words, count, s_carry_links.adapt != nullptr, s_ir_enabled))
+		return false;
+
+	if (s_tier_plan.mode != EETier::Mode::Carry)
+	{
+		auto& visits = s_carry_counts.emplace_back(1024);
+		xMOV64(rax, reinterpret_cast<uptr>(&visits));
+		xDEC(ptr32[rax]);
+		xForwardJNZ32 cold;
+		xFastCall((const void*)recPromoteCarry, start);
+		xJMP(DispatcherReg);
+		cold.SetTarget();
+		return false;
+	}
+
+	EEIntegerIR::Program ir;
+	if (s_ir_enabled && !ir.Build(words, count - 2, (s_ir_diag & 1) != 0))
+		return false;
+	if (!(s_ir_diag & 2))
+		ir.live_in = ~0u;
+	s_carry_blocks++;
+	// No memory accesses, calls or exceptions in these guest blocks. Keep
+	// the cycle accumulator live until the first event or ordinary exit.
+	xMOV(rax, ptr64[&cpuRegs.cycle]);
+	for (u32 mask = block.mask & ir.live_in; mask; mask &= mask - 1)
+	{
+		const int reg = std::countr_zero(mask);
+		xMOV(xRegister64(block.Host(reg)), ptr64[&cpuRegs.GPR.r[reg]]);
+	}
+	u8* body = xGetPtr();
+	recCount(CountBody);
+	if (s_join_measure)
+		xADD(ptr64[&s_join_stats.entries], 1);
+	const u8* ops = xGetPtr();
+	if (s_count_record >= 0)
+		s_count_records[s_count_record].carry = true;
+	for (u32 i = 0; i < count; i++)
+	{
+		const u32 word = words[i];
+		s_nBlockCycles += (word ? GetInstruction(word).cycles : 9) * (2 - ((cpuRegs.CP0.n.Config >> 18) & 1));
+		if (s_ir_enabled || !word || i >= count - 2)
+			continue;
+		recCarryALU(block, word);
+	}
+	if (s_ir_enabled)
+	{
+		static const bool bmi2 = cpuinfo_initialize() && cpuinfo_has_x86_bmi2();
+		for (unsigned i = 0; i < ir.count; i++)
+			EEIntegerIR::Emit(block, ir.nodes[i], bmi2);
+		s_ir_input += ir.input;
+		s_ir_output += ir.count;
+		s_ir_bytes += static_cast<u32>(xGetPtr() - ops);
+		if (s_ir_diag >= 0)
+			Console.WriteLn("[EE IR Layout] pc=%08x body_mod64=%u loads=%u bytes=%u", start,
+				static_cast<u32>(reinterpret_cast<uptr>(body) & 63), static_cast<u32>(std::popcount(block.mask & ir.live_in)),
+				static_cast<u32>(xGetPtr() - ops));
+	}
+	xADD(rax, scaleblockcycles());
+	s32* fallthrough = nullptr;
+	if ((block.branch >> 26) != 2)
+	{
+		const u32 rs = (block.branch >> 21) & 31;
+		const u32 rt = (block.branch >> 16) & 31;
+		if (rs && rt)
+			xCMP(xRegister64(block.Host(rs)), xRegister64(block.Host(rt)));
+		else if (rs || rt)
+			xCMP(xRegister64(block.Host(rs | rt)), 0);
+		else
+			xCMP(eax, eax);
+		xForwardJump32 taken((block.branch >> 26) == 4 ? Jcc_Equal : Jcc_NotEqual);
+		fallthrough = recCarryExit(block, s_nEndBlock);
+		taken.SetTarget();
+	}
+	s32* branch = recCarryExit(block, s_branchTo);
+	s_carry_links.Publish(start, block.mask, body, ir.live_in);
+	if (fallthrough)
+		s_carry_links.Connect(start, s_nEndBlock, fallthrough);
+	s_carry_links.Connect(start, s_branchTo, branch);
+	pc = s_nEndBlock;
+	g_branch = 1;
+	return true;
+}
+
 static void recRecompile(const u32 startpc)
 {
 	u32 i = 0;
@@ -3240,6 +4026,11 @@ static void recRecompile(const u32 startpc)
 	pxAssert(!s_pCurBlockEx || s_pCurBlockEx->startpc != HWADDR(startpc));
 
 	s_pCurBlockEx = recBlocks.New(HWADDR(startpc), (uptr)recPtr);
+	if (s_tier_enabled)
+	{
+		const auto pending = s_tier_pending.extract(HWADDR(startpc));
+		s_tier_plan = pending.empty() ? EETier::Plan{} : pending.mapped();
+	}
 
 	pxAssert(s_pCurBlockEx);
 
@@ -3297,6 +4088,23 @@ static void recRecompile(const u32 startpc)
 	}
 	s_profile_block = profile_block;
 
+	s_count_record = -1;
+	s_count_start = recPtr;
+	if (s_count_enabled)
+	{
+		if (s_count_records.size() < COUNT_RECORDS)
+		{
+			const bool clean = xGetPtr() == recPtr;
+			s_count_record = static_cast<s32>(s_count_records.size());
+			s_count_records.push_back({HWADDR(startpc), 0, 0, false, 0});
+			recCount(CountEntry);
+			if (clean)
+				s_count_start = xGetPtr();
+		}
+		else
+			s_count_dropped++;
+	}
+
 #ifdef TRACE_BLOCKS
 	xFastCall((void*)PreBlockCheck, pc);
 #endif
@@ -3342,6 +4150,20 @@ static void recRecompile(const u32 startpc)
 	s32 timeout_reg = -1;
 	bool is_timeout_loop = true;
 
+	s_join_pc = 0;
+	s_join_segment = startpc;
+	u32 join_target = 0; // Taken target of the branch that was joined across.
+	// Called at a conditional branch which would end the block at i + 8.
+	const auto try_join = [&]() {
+		if (!s_join_enabled || s_join_pc || s_nEndBlock != i + 8 || s_branchTo == startpc || ((i + 8) ^ startpc) >> 12)
+			return false;
+		join_target = s_branchTo;
+		s_join_pc = s_join_segment = i = i + 8;
+		s_branchTo = -1;
+		s_nEndBlock = 0xffffffff;
+		return true;
+	};
+
 	// compile breakpoints as individual blocks
 	const int n1 = isBreakpointNeeded(i);
 	const int n2 = isMemcheckNeeded(i);
@@ -3363,7 +4185,7 @@ static void recRecompile(const u32 startpc)
 			break;
 		}
 
-		if (i != startpc) // Block size truncation checks.
+		if (i != s_join_segment) // Block size truncation checks.
 		{
 			if ((i & 0xffc) == 0x0) // breaks blocks at 4k page boundaries
 			{
@@ -3446,11 +4268,13 @@ static void recRecompile(const u32 startpc)
 				{
 					// branches
 					s_branchTo = _Imm_ * 4 + i + 4;
-					if (s_branchTo > startpc && s_branchTo < i)
+					if (s_branchTo > s_join_segment && s_branchTo < i)
 						s_nEndBlock = s_branchTo;
 					else
 						s_nEndBlock = i + 8;
 
+					if (_Rt_ < 2 && try_join())
+						continue;
 					goto StartRecomp;
 				}
 				break;
@@ -3471,11 +4295,13 @@ static void recRecompile(const u32 startpc)
 			case 22:
 			case 23:
 				s_branchTo = _Imm_ * 4 + i + 4;
-				if (s_branchTo > startpc && s_branchTo < i)
+				if (s_branchTo > s_join_segment && s_branchTo < i)
 					s_nEndBlock = s_branchTo;
 				else
 					s_nEndBlock = i + 8;
 
+				if ((cpuRegs.code >> 26) < 8 && try_join())
+					continue;
 				goto StartRecomp;
 
 			case 16: // cp0
@@ -3497,7 +4323,7 @@ static void recRecompile(const u32 startpc)
 					// BC1F, BC1T, BC1FL, BC1TL
 					// BC2F, BC2T, BC2FL, BC2TL
 					s_branchTo = _Imm_ * 4 + i + 4;
-					if (s_branchTo > startpc && s_branchTo < i)
+					if (s_branchTo > s_join_segment && s_branchTo < i)
 						s_nEndBlock = s_branchTo;
 					else
 						s_nEndBlock = i + 8;
@@ -3512,82 +4338,48 @@ static void recRecompile(const u32 startpc)
 
 StartRecomp:
 
-	// The idea here is that as long as a loop doesn't write to a register it's already read
-	// (excepting registers initialised with constants or memory loads) or use any instructions
-	// which alter the machine state apart from registers, it will do the same thing on every
-	// iteration.
+	if (s_join_pc)
+	{
+		// Undo when nothing followed, when the second block loops onto itself (it
+		// would lose its own loop handling), and with VU0 macro code, whose passes
+		// and timing lookahead assume straight line code.
+		bool cancel = s_nEndBlock == s_join_pc || s_branchTo == s_join_pc;
+		for (u32 addr = startpc; !cancel && addr < s_nEndBlock; addr += 4)
+		{
+			const u32 word = recFetchInstruction(addr);
+			const u32 op = word >> 26;
+			cancel = op == 18 || op == 54 || op == 62; // COP2, LQC2, SQC2
+			// A store (including the delay slot) can invalidate the successor
+			// while executing this block. Keep its normal dispatch boundary.
+			if (addr < s_join_pc && (GetInstruction(word).flags & IS_STORE))
+				cancel = true;
+		}
+		if (cancel)
+		{
+			s_nEndBlock = s_join_pc;
+			s_branchTo = join_target;
+			s_join_pc = 0;
+			s_join_segment = startpc;
+			willbranch3 = 0;
+		}
+	}
+
 	s_nBlockFF = false;
-	if (s_branchTo == startpc)
+	if (s_join_pc)
+	{
+		is_timeout_loop = false;
+	}
+	else if (s_branchTo == startpc)
 	{
 		s_nBlockFF = true;
 
-		u32 reads = 0, loads = 1;
-
+		EEWaitLoop wait_loop;
 		for (i = startpc; i < s_nEndBlock; i += 4)
 		{
 			if (i == s_nEndBlock - 8)
 				continue;
 			cpuRegs.code = recFetchInstruction(i);
-			// nop
-			if (cpuRegs.code == 0)
-				continue;
-			// cache, sync
-			else if (_Opcode_ == 057 || (_Opcode_ == 0 && _Funct_ == 017))
-				continue;
-			// imm arithmetic
-			else if ((_Opcode_ & 070) == 010 || (_Opcode_ & 076) == 030)
-			{
-				if (loads & 1 << _Rs_)
-				{
-					loads |= 1 << _Rt_;
-					continue;
-				}
-				else
-					reads |= 1 << _Rs_;
-				if (reads & 1 << _Rt_)
-				{
-					s_nBlockFF = false;
-					break;
-				}
-			}
-			// common register arithmetic instructions
-			else if (_Opcode_ == 0 && (_Funct_ & 060) == 040 && (_Funct_ & 076) != 050)
-			{
-				if (loads & 1 << _Rs_ && loads & 1 << _Rt_)
-				{
-					loads |= 1 << _Rd_;
-					continue;
-				}
-				else
-					reads |= 1 << _Rs_ | 1 << _Rt_;
-				if (reads & 1 << _Rd_)
-				{
-					s_nBlockFF = false;
-					break;
-				}
-			}
-			// loads
-			else if ((_Opcode_ & 070) == 040 || (_Opcode_ & 076) == 032 || _Opcode_ == 067)
-			{
-				if (loads & 1 << _Rs_)
-				{
-					loads |= 1 << _Rt_;
-					continue;
-				}
-				else
-					reads |= 1 << _Rs_;
-				if (reads & 1 << _Rt_)
-				{
-					s_nBlockFF = false;
-					break;
-				}
-			}
-			// mfc*, cfc*
-			else if ((_Opcode_ & 074) == 020 && _Rs_ < 4)
-			{
-				loads |= 1 << _Rt_;
-			}
-			else
+			if (!wait_loop.Step(cpuRegs.code))
 			{
 				s_nBlockFF = false;
 				break;
@@ -3617,6 +4409,9 @@ StartRecomp:
 		for (i = s_nEndBlock; i > startpc; i -= 4)
 		{
 			cpuRegs.code = recFetchInstruction(i - 4);
+			// The taken exit leaves in the middle, so everything is live there.
+			if (i == s_join_pc)
+				_recClearInst(pcur);
 			pcur[-1] = pcur[0];
 			recBackpropBSC(cpuRegs.code, pcur - 1, pcur);
 			pcur--;
@@ -3661,8 +4456,17 @@ StartRecomp:
 	// Skip Recompilation if sceMpegIsEnd Pattern detected
 	const bool doRecompilation = !skipMPEG_By_Pattern(startpc) && !recSkipTimeoutLoop(timeout_reg, is_timeout_loop);
 
-	if (doRecompilation)
+	if (s_count_record >= 0)
 	{
+		const u32 gate = (willbranch3 ? GateSplit : 0) | (doRecompilation ? 0 : GateSkipped) |
+			(xGetPtr() != s_count_start ? GateHook : 0);
+		recCarryReasons(s_count_records[s_count_record], startpc, gate);
+	}
+
+	if (doRecompilation && (willbranch3 || s_join_pc || !recTryCarry(startpc)))
+	{
+		if (s_join_measure)
+			xADD(ptr64[&s_join_stats.entries], 1);
 		// Finally: Generate x86 recompiled code!
 		g_pCurInstInfo = s_pInstCache;
 		while (!g_branch && pc < s_nEndBlock)
@@ -3713,8 +4517,15 @@ StartRecomp:
 		}
 	}
 
+	// A constant or unconditional branch never reached the second block, so a
+	// split scheduled for its end does not apply.
+	if (s_join_pc)
+		willbranch3 = 0;
+
 	pxAssert((pc - startpc) >> 2 <= 0xffff);
 	s_pCurBlockEx->size = (pc - startpc) >> 2;
+	if (s_count_record >= 0)
+		s_count_records[s_count_record].size = (pc - startpc) >> 2;
 
 	if (!EmuConfig.Cpu.EnableExperimentalEETLB && HWADDR(pc) <= Ps2MemSize::ExposedRam)
 	{
@@ -3776,12 +4587,13 @@ StartRecomp:
 			// case can result in very short blocks which should not issue branch tests for
 			// performance reasons.
 
-			const int numinsts = (pc - startpc) / 4;
+			const int numinsts = (pc - s_join_segment) / 4;
 			if (numinsts > 6)
 				SetBranchImm(pc);
 			else
 			{
 				xMOV(ptr32[&cpuRegs.pc], pc);
+				recCountExit(pc);
 				xADD(ptr64[&cpuRegs.cycle], scaleblockcycles());
 				recBlocks.Link(HWADDR(pc), xJcc32());
 			}
@@ -3799,6 +4611,8 @@ StartRecomp:
 	pxAssert(xGetPtr() < SysMemory::GetEERecEnd());
 
 	s_pCurBlockEx->x86size = static_cast<u32>(block_code_end - recPtr);
+	if (s_join_measure)
+		s_join_stats.bytes += block_code_end - recPtr;
 	recFinishFullTLBBlockGuard();
 
 #if 0
@@ -3825,6 +4639,8 @@ StartRecomp:
 
 	pxAssert((g_cpuHasConstReg & g_cpuFlushedConstReg) == g_cpuHasConstReg);
 
+	s_count_record = -1;
+	s_join_pc = 0;
 	s_pCurBlock = nullptr;
 	s_pCurBlockEx = nullptr;
 }
