@@ -2105,6 +2105,7 @@ void Pcsx2Config::LoadSaveCore(SettingsWrapper& wrap)
 	SettingsWrapBitBool(HostFs);
 
 	SettingsWrapBitBool(BackupSavestate);
+	SettingsWrapBitBool(SkipMemoryCardReinsertionOnStateLoad);
 
 	SettingsWrapBitBool(WarnAboutUnsafeSettings);
 

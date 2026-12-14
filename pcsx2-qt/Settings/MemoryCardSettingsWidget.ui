@@ -175,6 +175,16 @@
      </layout>
     </widget>
    </item>
+   <item>
+    <widget class="QCheckBox" name="skipMemoryCardReinsertionOnStateLoad">
+     <property name="text">
+      <string>Skip Memory Card Reinsertion on State Load</string>
+     </property>
+     <property name="toolTip">
+      <string>Keeps the current memory card inserted when loading a save state, even if the card has changed since the state was saved.</string>
+     </property>
+    </widget>
+   </item>
   </layout>
  </widget>
  <customwidgets>
@@ -195,6 +205,7 @@
   <tabstop>renameCard</tabstop>
   <tabstop>convertCard</tabstop>
   <tabstop>deleteCard</tabstop>
+  <tabstop>skipMemoryCardReinsertionOnStateLoad</tabstop>
  </tabstops>
  <resources/>
  <connections/>

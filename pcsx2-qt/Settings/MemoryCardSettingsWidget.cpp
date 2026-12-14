@@ -52,6 +52,8 @@ MemoryCardSettingsWidget::MemoryCardSettingsWidget(SettingsWindow* settings_dial
 
 	SettingWidgetBinder::BindWidgetToFolderSetting(sif, m_ui.directory, m_ui.browse, m_ui.open, m_ui.reset, "Folders",
 		"MemoryCards", Path::Combine(EmuFolders::DataRoot, "memcards"));
+	SettingWidgetBinder::BindWidgetToBoolSetting(sif, m_ui.skipMemoryCardReinsertionOnStateLoad, "EmuCore",
+		"SkipMemoryCardReinsertionOnStateLoad", false);
 
 	setupAdditionalUi();
 

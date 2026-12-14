@@ -532,7 +532,7 @@ bool Sio2::DoState(StateWrapper& sw)
 	}
 	sw.DoBytes(mcdCrcs, sizeof(mcdCrcs));
 
-	if (sw.IsReading())
+	if (sw.IsReading() && !EmuConfig.SkipMemoryCardReinsertionOnStateLoad)
 	{
 		bool ejected = false;
 		for (u32 port = 0; port < SIO::PORTS && !ejected; port++)
