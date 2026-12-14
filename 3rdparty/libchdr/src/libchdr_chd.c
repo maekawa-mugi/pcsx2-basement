@@ -54,7 +54,7 @@
 #if defined(__PS3__) || defined(__PSL1GHT__)
 #define __MACTYPES__
 #endif
-#include <zlib.h>
+#include <zlib-ng.h>
 
 #undef TRUE
 #undef FALSE
@@ -209,7 +209,7 @@ struct _zlib_allocator
 typedef struct _zlib_codec_data zlib_codec_data;
 struct _zlib_codec_data
 {
-	z_stream				inflater;
+	zng_stream				inflater;
 	zlib_allocator			allocator;
 };
 
@@ -378,9 +378,9 @@ static chd_error metadata_find_entry(chd_file *chd, uint32_t metatag, uint32_t m
 static chd_error zlib_codec_init(void *codec, uint32_t hunkbytes);
 static void zlib_codec_free(void *codec);
 static chd_error zlib_codec_decompress(void *codec, const uint8_t *src, uint32_t complen, uint8_t *dest, uint32_t destlen);
-static voidpf zlib_fast_alloc(voidpf opaque, uInt items, uInt size);
-static void zlib_fast_free(voidpf opaque, voidpf address);
-static void zlib_allocator_free(voidpf opaque);
+static void* zlib_fast_alloc(void* opaque, unsigned int items, unsigned int size);
+static void zlib_fast_free(void* opaque, void* address);
+static void zlib_allocator_free(void* opaque);
 
 /* lzma compression codec */
 static chd_error lzma_codec_init(void *codec, uint32_t hunkbytes);
@@ -3242,12 +3242,12 @@ static chd_error zlib_codec_init(void *codec, uint32_t hunkbytes)
 	memset(data, 0, sizeof(zlib_codec_data));
 
 	/* init the inflater first */
-	data->inflater.next_in = (Bytef *)data;	/* bogus, but that's ok */
+	data->inflater.next_in = (uint8_t *)data;	/* bogus, but that's ok */
 	data->inflater.avail_in = 0;
 	data->inflater.zalloc = zlib_fast_alloc;
 	data->inflater.zfree = zlib_fast_free;
 	data->inflater.opaque = &data->allocator;
-	zerr = inflateInit2(&data->inflater, -MAX_WBITS);
+	zerr = zng_inflateInit2(&data->inflater, -MAX_WBITS);
 
 	/* convert errors */
 	if (zerr == Z_MEM_ERROR)
@@ -3272,7 +3272,7 @@ static void zlib_codec_free(void *codec)
 	/* deinit the streams */
 	if (data != NULL)
 	{
-		inflateEnd(&data->inflater);
+		zng_inflateEnd(&data->inflater);
 
 		/* free our fast memory */
 		zlib_allocator_free(&data->allocator);
@@ -3290,18 +3290,18 @@ static chd_error zlib_codec_decompress(void *codec, const uint8_t *src, uint32_t
 	int zerr;
 
 	/* reset the decompressor */
-	data->inflater.next_in = (Bytef *)src;
+	data->inflater.next_in = (uint8_t *)src;
 	data->inflater.avail_in = complen;
 	data->inflater.total_in = 0;
-	data->inflater.next_out = (Bytef *)dest;
+	data->inflater.next_out = (uint8_t *)dest;
 	data->inflater.avail_out = destlen;
 	data->inflater.total_out = 0;
-	zerr = inflateReset(&data->inflater);
+	zerr = zng_inflateReset(&data->inflater);
 	if (zerr != Z_OK)
 		return CHDERR_DECOMPRESSION_ERROR;
 
 	/* do it */
-	zerr = inflate(&data->inflater, Z_FINISH);
+	zerr = zng_inflate(&data->inflater, Z_FINISH);
 	if (data->inflater.total_out != destlen)
 		return CHDERR_DECOMPRESSION_ERROR;
 
@@ -3317,7 +3317,7 @@ static chd_error zlib_codec_decompress(void *codec, const uint8_t *src, uint32_t
 #define ZLIB_MIN_ALIGNMENT_BITS 512
 #define ZLIB_MIN_ALIGNMENT_BYTES (ZLIB_MIN_ALIGNMENT_BITS / 8)
 
-static voidpf zlib_fast_alloc(voidpf opaque, uInt items, uInt size)
+static void* zlib_fast_alloc(void* opaque, unsigned int items, unsigned int size)
 {
 	zlib_allocator *alloc = (zlib_allocator *)opaque;
 	uintptr_t paddr = 0;
@@ -3337,7 +3337,7 @@ static voidpf zlib_fast_alloc(voidpf opaque, uInt items, uInt size)
 			*ptr |= 1;
 
 			/* return aligned block address */
-			return (voidpf)(alloc->allocptr2[i]);
+			return (void*)(alloc->allocptr2[i]);
 		}
 	}
 
@@ -3360,7 +3360,7 @@ static voidpf zlib_fast_alloc(voidpf opaque, uInt items, uInt size)
 	*ptr = size | 1;
 
 	/* return aligned block address */
-	return (voidpf)paddr;
+	return (void*)paddr;
 }
 
 /*-------------------------------------------------
@@ -3368,7 +3368,7 @@ static voidpf zlib_fast_alloc(voidpf opaque, uInt items, uInt size)
     allocates and frees memory frequently
 -------------------------------------------------*/
 
-static void zlib_fast_free(voidpf opaque, voidpf address)
+static void zlib_fast_free(void* opaque, void* address)
 {
 	zlib_allocator *alloc = (zlib_allocator *)opaque;
 	uint32_t *ptr = (uint32_t *)address;
@@ -3387,7 +3387,7 @@ static void zlib_fast_free(voidpf opaque, voidpf address)
 /*-------------------------------------------------
     zlib_allocator_free
 -------------------------------------------------*/
-static void zlib_allocator_free(voidpf opaque)
+static void zlib_allocator_free(void* opaque)
 {
 	zlib_allocator *alloc = (zlib_allocator *)opaque;
 	int i;

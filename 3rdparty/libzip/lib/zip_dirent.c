@@ -37,7 +37,7 @@
 #include <string.h>
 #include <sys/types.h>
 #include <time.h>
-#include <zlib.h>
+#include <zlib-ng.h>
 
 #include "zipint.h"
 
@@ -120,7 +120,7 @@ _zip_cdir_write(zip_t *za, const zip_filelist_t *filelist, zip_uint64_t survivor
     offset = (zip_uint64_t)off;
 
     if (ZIP_WANT_TORRENTZIP(za)) {
-        cdir_crc = (zip_uint32_t)crc32(0, NULL, 0);
+        cdir_crc = (zip_uint32_t)zng_crc32(0, NULL, 0);
         za->write_crc = &cdir_crc;
     }
 

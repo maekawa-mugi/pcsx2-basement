@@ -35,7 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <zlib.h>
+#include <zlib-ng.h>
 
 #include "zipint.h"
 
@@ -73,7 +73,7 @@ zip_error_strerror(zip_error_t *err) {
             }
                 
             case ZIP_ET_ZLIB:
-                system_error_string = zError(err->sys_err);
+                system_error_string = zng_zError(err->sys_err);
                 break;
                 
             case ZIP_ET_LIBZIP: {

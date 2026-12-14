@@ -38,7 +38,7 @@
 #endif
 
 #ifdef TRACE_BLOCKS
-#include <zlib.h>
+#include <zlib-ng.h>
 #endif
 
 using namespace x86Emitter;
@@ -1611,7 +1611,7 @@ static void PreBlockCheck(u32 blockpc)
 	}
 	if (fp)
 	{
-		u32 hash = crc32(0, (Bytef*)&psxRegs, offsetof(psxRegisters, pc));
+		u32 hash = zng_crc32(0, (const u8*)&psxRegs, offsetof(psxRegisters, pc));
 
 #if 1
 		std::fprintf(fp, "%08X (%u; %08X):", psxRegs.pc, psxRegs.cycle, hash);

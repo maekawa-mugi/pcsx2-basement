@@ -35,7 +35,7 @@
 
 #include <limits.h>
 #include <stdlib.h>
-#include <zlib.h>
+#include <zlib-ng.h>
 
 struct ctx {
     zip_error_t *error;
@@ -43,7 +43,7 @@ struct ctx {
     int level;
     int mem_level;
     bool end_of_input;
-    z_stream zstr;
+    zng_stream zstr;
 };
 
 
@@ -143,10 +143,10 @@ start(void *ud, zip_stat_t *st, zip_file_attributes_t *attributes) {
 
     if (ctx->compress) {
         /* negative value to tell zlib not to write a header */
-        ret = deflateInit2(&ctx->zstr, ctx->level, Z_DEFLATED, -MAX_WBITS, ctx->mem_level, Z_DEFAULT_STRATEGY);
+        ret = zng_deflateInit2(&ctx->zstr, ctx->level, Z_DEFLATED, -MAX_WBITS, ctx->mem_level, Z_DEFAULT_STRATEGY);
     }
     else {
-        ret = inflateInit2(&ctx->zstr, -MAX_WBITS);
+        ret = zng_inflateInit2(&ctx->zstr, -MAX_WBITS);
     }
 
     if (ret != Z_OK) {
@@ -165,10 +165,10 @@ end(void *ud) {
     int err;
 
     if (ctx->compress) {
-        err = deflateEnd(&ctx->zstr);
+        err = zng_deflateEnd(&ctx->zstr);
     }
     else {
-        err = inflateEnd(&ctx->zstr);
+        err = zng_inflateEnd(&ctx->zstr);
     }
 
     if (err != Z_OK) {
@@ -189,8 +189,8 @@ input(void *ud, zip_uint8_t *data, zip_uint64_t length) {
         return false;
     }
 
-    ctx->zstr.avail_in = (uInt)length;
-    ctx->zstr.next_in = (Bytef *)data;
+    ctx->zstr.avail_in = (unsigned int)length;
+    ctx->zstr.next_in = (uint8_t *)data;
 
     return true;
 }
@@ -207,19 +207,19 @@ static bool end_of_input(void *ud) {
 static zip_compression_status_t
 process(void *ud, zip_uint8_t *data, zip_uint64_t *length) {
     struct ctx *ctx = (struct ctx *)ud;
-    uInt avail_out;
+    unsigned int avail_out;
 
     int ret;
 
-    avail_out = (uInt)ZIP_MIN(UINT_MAX, *length);
+    avail_out = (unsigned int)ZIP_MIN(UINT_MAX, *length);
     ctx->zstr.avail_out = avail_out;
-    ctx->zstr.next_out = (Bytef *)data;
+    ctx->zstr.next_out = (uint8_t *)data;
 
     if (ctx->compress) {
-        ret = deflate(&ctx->zstr, ctx->end_of_input ? Z_FINISH : 0);
+        ret = zng_deflate(&ctx->zstr, ctx->end_of_input ? Z_FINISH : 0);
     }
     else {
-        ret = inflate(&ctx->zstr, Z_SYNC_FLUSH);
+        ret = zng_inflate(&ctx->zstr, Z_SYNC_FLUSH);
     }
 
     *length = avail_out - ctx->zstr.avail_out;

@@ -488,7 +488,7 @@ bool SaveStateBase::vuJITFreeze()
 
 #if 0
 
-#include <zlib.h>
+#include <zlib-ng.h>
 
 void DumpVUState(u32 n, u32 pc)
 {
@@ -521,7 +521,7 @@ void DumpVUState(u32 n, u32 pc)
 		const microVU& m = (n == 0) ? microVU0 : microVU1;
 		fprintf(fp, "%08d VU%u SPC:%04X xPC:%04X BRANCH:%04X VIBACKUP:%04X", counter, n, r.start_pc, pc, mVU.branch, mVU.VIbackup);
 #if 1
-		//fprintf(fp, " MEM:%08X", crc32(0, (Bytef*)r.Mem, (n == 0) ? VU0_MEMSIZE : VU1_MEMSIZE));
+		//fprintf(fp, " MEM:%08X", zng_crc32(0, (const u8*)r.Mem, (n == 0) ? VU0_MEMSIZE : VU1_MEMSIZE));
 		fprintf(fp, " MAC %08X %08X %08X %08X [%08X %08X %08X %08X]", r.micro_macflags[3], r.micro_macflags[2], r.micro_macflags[1], r.micro_macflags[0], m.macFlag[3], m.macFlag[2], m.macFlag[1], m.macFlag[0]);
 		fprintf(fp, " CLIP %08X %08X %08X %08X [%08X %08X %08X %08X]", r.micro_clipflags[3], r.micro_clipflags[2], r.micro_clipflags[1], r.micro_clipflags[0], m.clipFlag[3], m.clipFlag[2], m.clipFlag[1], m.clipFlag[0]);
 		fprintf(fp, " STATUS %08X %08X %08X %08X [%08X %08X %08X %08X]", r.micro_statusflags[3], r.micro_statusflags[2], r.micro_statusflags[1], r.micro_statusflags[0], m.statFlag[3], m.statFlag[2], m.statFlag[1], m.statFlag[0]);
@@ -543,7 +543,7 @@ void DumpVUState(u32 n, u32 pc)
 		fprintf(fp, " Q: %08X (%f)", r.q.UL, r.q.F);
 		fprintf(fp, " P: %08X (%f)\n", r.p.UL, r.p.F);
 #else
-		fprintf(fp, " REG:%08X\n", crc32(0, (Bytef*)&r, offsetof(VURegs, idx)));
+		fprintf(fp, " REG:%08X\n", zng_crc32(0, (const u8*)&r, offsetof(VURegs, idx)));
 #endif
 		//fflush(fp);
 	}

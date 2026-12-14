@@ -12,7 +12,7 @@
 #include "fmt/format.h"
 #include "lz4.h"
 
-#include <zlib.h>
+#include <zlib-ng.h>
 
 // Implementation of CSO compressed ISO reading, based on:
 // https://github.com/unknownbrackets/maxcso/blob/master/README_CSO.md
@@ -166,7 +166,7 @@ bool CsoFileReader::InitializeBuffers(Error* error)
 	// initialize zlib if not a ZSO
 	if (!m_uselz4)
 	{
-		if (inflateInit2(&m_z_stream, -15) != Z_OK)
+		if (zng_inflateInit2(&m_z_stream, -15) != Z_OK)
 		{
 			Error::SetString(error, "Unable to initialize zlib for CSO decompression.");
 			return false;
@@ -188,7 +188,7 @@ void CsoFileReader::Close2()
 	if (m_file_cache)
 		m_file_cache.reset();
 	if (!m_uselz4)
-		inflateEnd(&m_z_stream);
+		zng_inflateEnd(&m_z_stream);
 
 	m_readBuffer.reset();
 	m_index.reset();
@@ -292,10 +292,10 @@ int CsoFileReader::ReadChunk(void* dst, s64 chunkID)
 		{
 			m_z_stream.next_in = readBuffer;
 			m_z_stream.avail_in = readRawBytes;
-			m_z_stream.next_out = static_cast<Bytef*>(dst);
+			m_z_stream.next_out = static_cast<u8*>(dst);
 			m_z_stream.avail_out = m_frameSize;
 
-			const int status = inflate(&m_z_stream, Z_FINISH);
+			const int status = zng_inflate(&m_z_stream, Z_FINISH);
 			success = (status == Z_STREAM_END && m_z_stream.total_out == m_frameSize);
 		}
 
@@ -303,7 +303,7 @@ int CsoFileReader::ReadChunk(void* dst, s64 chunkID)
 			Console.Error(fmt::format("Unable to decompress CSO frame using {}", (m_uselz4)? "lz4":"zlib"));
 		
 		if (!m_uselz4)
-			inflateReset(&m_z_stream);
+			zng_inflateReset(&m_z_stream);
 
 		return success ? m_frameSize : 0;
 	}

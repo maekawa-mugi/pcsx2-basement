@@ -274,7 +274,7 @@ endif(WIN32)
 target_sources(zip PRIVATE lib/zip_algorithm_zstd.c)
 target_link_libraries(zip PRIVATE Zstd::Zstd)
 
-target_link_libraries(zip PRIVATE ZLIB::ZLIB)
+target_link_libraries(zip PRIVATE zlib-ng::zlib)
 target_include_directories(zip
   PUBLIC
   $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/lib>

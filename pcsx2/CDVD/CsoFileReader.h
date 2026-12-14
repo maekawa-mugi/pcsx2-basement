@@ -4,7 +4,7 @@
 #pragma once
 
 #include "ThreadedFileReader.h"
-#include <zlib.h>
+#include <zlib-ng.h>
 
 struct CsoHeader;
 
@@ -32,7 +32,7 @@ private:
 	bool ReadFileHeader(Error* error);
 	bool InitializeBuffers(Error* error);
 	int ReadFromFrame(u8* dest, u64 pos, int maxBytes);
-	bool DecompressFrame(Bytef* dst, u32 frame, u32 readBufferSize);
+	bool DecompressFrame(u8* dst, u32 frame, u32 readBufferSize);
 	bool DecompressFrame(u32 frame, u32 readBufferSize);
 
 	u32 m_frameSize = 0;
@@ -47,5 +47,5 @@ private:
 	std::FILE* m_src = nullptr;
 	std::unique_ptr<u8[]> m_file_cache;
 	size_t m_file_cache_size = 0;
-	z_stream m_z_stream = {};
+	zng_stream m_z_stream = {};
 };

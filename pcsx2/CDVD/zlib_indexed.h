@@ -51,7 +51,7 @@ Comments) 1950 to 1952 in the files http://tools.ietf.org/html/rfc1950
   - CHUNK changed from 16k to 512k
  */
 
-/* Illustrate the use of Z_BLOCK, inflatePrime(), and inflateSetDictionary()
+/* Illustrate the use of Z_BLOCK, zng_inflatePrime(), and zng_inflateSetDictionary()
    for random access of a compressed file.  A file containing a zlib or gzip
    stream is provided on the command line.  The compressed stream is decoded in
    its entirety, and an index built with access points about every SPAN bytes
@@ -100,7 +100,7 @@ Comments) 1950 to 1952 in the files http://tools.ietf.org/html/rfc1950
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <zlib.h>
+#include <zlib-ng.h>
 
 #include "common/FileSystem.h"
 
@@ -223,7 +223,7 @@ static inline int build_index(FILE* in, s64 span, struct access** built)
 	s64 totin, totout, totPrinted; /* our own total counters to avoid 4GB limit */
 	s64 last;                      /* totout value of last access point */
 	struct access* index;               /* access points being generated */
-	z_stream strm;
+	zng_stream strm;
 	unsigned char input[CHUNK];
 	unsigned char window[WINSIZE];
 
@@ -233,7 +233,7 @@ static inline int build_index(FILE* in, s64 span, struct access** built)
 	strm.opaque = Z_NULL;
 	strm.avail_in = 0;
 	strm.next_in = Z_NULL;
-	ret = inflateInit2(&strm, 47); /* automatic zlib or gzip decoding */
+	ret = zng_inflateInit2(&strm, 47); /* automatic zlib or gzip decoding */
 	if (ret != Z_OK)
 		return ret;
 
@@ -273,7 +273,7 @@ static inline int build_index(FILE* in, s64 span, struct access** built)
                update the total input and output counters */
 			totin += strm.avail_in;
 			totout += strm.avail_out;
-			ret = inflate(&strm, Z_BLOCK); /* return at end of block */
+			ret = zng_inflate(&strm, Z_BLOCK); /* return at end of block */
 			totin -= strm.avail_in;
 			totout -= strm.avail_out;
 			if (ret == Z_NEED_DICT)
@@ -319,7 +319,7 @@ static inline int build_index(FILE* in, s64 span, struct access** built)
 	}
 
 	/* clean up and return index (release unused entries in list) */
-	(void)inflateEnd(&strm);
+	(void)zng_inflateEnd(&strm);
 	index->list = (Point*)realloc(index->list, sizeof(struct point) * index->have);
 	index->size = index->have;
 	index->span = span;
@@ -329,7 +329,7 @@ static inline int build_index(FILE* in, s64 span, struct access** built)
 
 	/* return error */
 build_index_error:
-	(void)inflateEnd(&strm);
+	(void)zng_inflateEnd(&strm);
 	if (index != NULL)
 		free_index(index);
 	return ret;
@@ -339,7 +339,7 @@ typedef struct zstate
 {
 	s64 out_offset;
 	s64 in_offset;
-	z_stream strm;
+	zng_stream strm;
 	int isValid;
 } Zstate;
 
@@ -371,7 +371,7 @@ static inline int extract(FILE* in, struct access* index, s64 offset,
 	if (state->isValid && offset != state->out_offset)
 	{
 		// state doesn't match offset, free allocations before strm is overwritten
-		inflateEnd(&state->strm);
+		zng_inflateEnd(&state->strm);
 		state->isValid = 0;
 	}
 	state->out_offset = offset;
@@ -398,7 +398,7 @@ static inline int extract(FILE* in, struct access* index, s64 offset,
 		state->strm.opaque = Z_NULL;
 		state->strm.avail_in = 0;
 		state->strm.next_in = Z_NULL;
-		ret = inflateInit2(&state->strm, -15); /* raw inflate */
+		ret = zng_inflateInit2(&state->strm, -15); /* raw inflate */
 		if (ret != Z_OK)
 			return ret;
 		ret = FileSystem::FSeek64(in, here->in - (here->bits ? 1 : 0), SEEK_SET);
@@ -412,9 +412,9 @@ static inline int extract(FILE* in, struct access* index, s64 offset,
 				ret = ferror(in) ? Z_ERRNO : Z_DATA_ERROR;
 				goto extract_ret;
 			}
-			inflatePrime(&state->strm, here->bits, ret >> (8 - here->bits));
+			zng_inflatePrime(&state->strm, here->bits, ret >> (8 - here->bits));
 		}
-		inflateSetDictionary(&state->strm, here->window, WINSIZE);
+		zng_inflateSetDictionary(&state->strm, here->window, WINSIZE);
 
 		/* skip uncompressed bytes until offset reached, then satisfy request */
 		offset -= here->out;
@@ -464,7 +464,7 @@ static inline int extract(FILE* in, struct access* index, s64 offset,
 				state->strm.next_in = input;
 			}
 			uint prev_in = state->strm.avail_in;
-			ret = inflate(&state->strm, Z_NO_FLUSH); /* normal inflate */
+			ret = zng_inflate(&state->strm, Z_NO_FLUSH); /* normal inflate */
 			state->in_offset += (prev_in - state->strm.avail_in);
 			if (ret == Z_NEED_DICT)
 				ret = Z_DATA_ERROR;
@@ -493,7 +493,7 @@ extract_ret:
 		state->isValid = 1;
 	}
 	else
-		inflateEnd(&state->strm);
+		zng_inflateEnd(&state->strm);
 
 	return ret;
 }

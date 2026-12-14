@@ -37,7 +37,7 @@
 #include <limits.h>
 #include <lzma.h>
 #include <stdlib.h>
-#include <zlib.h>
+#include <stdint.h>
 
 enum header_state { INCOMPLETE, OUTPUT, DONE };
 
@@ -264,7 +264,7 @@ input(void *ud, zip_uint8_t *data, zip_uint64_t length) {
         data += got;
         /* Do we have a complete header now? */
         if (ctx->header_bytes_offset == HEADER_BYTES_ZIP) {
-            Bytef empty_buffer[1];
+            uint8_t empty_buffer[1];
             zip_buffer_t *buffer;
             /* check magic */
             if (ctx->header[HEADER_MAGIC2_OFFSET] != 0x05 || ctx->header[HEADER_MAGIC2_OFFSET + 1] != 0x00) {
@@ -295,8 +295,8 @@ input(void *ud, zip_uint8_t *data, zip_uint64_t length) {
             ctx->header_state = DONE;
         }
     }
-    ctx->zstr.avail_in = (uInt)length;
-    ctx->zstr.next_in = (Bytef *)data;
+    ctx->zstr.avail_in = (unsigned int)length;
+    ctx->zstr.next_in = (uint8_t *)data;
 
     return true;
 }
@@ -313,7 +313,7 @@ static bool end_of_input(void *ud) {
 static zip_compression_status_t
 process(void *ud, zip_uint8_t *data, zip_uint64_t *length) {
     struct ctx *ctx = (struct ctx *)ud;
-    uInt avail_out;
+    unsigned int avail_out;
     lzma_ret ret;
     /* for compression of LZMA1 */
     if (ctx->method == ZIP_CM_LZMA && ctx->compress) {
@@ -346,9 +346,9 @@ process(void *ud, zip_uint8_t *data, zip_uint64_t *length) {
         }
     }
 
-    avail_out = (uInt)ZIP_MIN(UINT_MAX, *length);
+    avail_out = (unsigned int)ZIP_MIN(UINT_MAX, *length);
     ctx->zstr.avail_out = avail_out;
-    ctx->zstr.next_out = (Bytef *)data;
+    ctx->zstr.next_out = (uint8_t *)data;
 
     ret = lzma_code(&ctx->zstr, ctx->end_of_input ? LZMA_FINISH : LZMA_RUN);
     *length = avail_out - ctx->zstr.avail_out;

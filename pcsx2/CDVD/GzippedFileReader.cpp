@@ -196,7 +196,7 @@ void GzippedFileReader::Close2()
 {
 	if (m_z_state.isValid)
 	{
-		inflateEnd(&m_z_state.strm);
+		zng_inflateEnd(&m_z_state.strm);
 		m_z_state = {};
 	}
 
