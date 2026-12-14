@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <vector>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #include "common/Timer.h"
 #include "common/Threading.h"
@@ -38,6 +41,7 @@ namespace PerformanceMetrics
 
 	// frame number, updated by the GS thread
 	static u64 s_frame_number = 0;
+	static bool s_window_active = false;
 
 	// internal fps heuristics
 	static InternalFPSMethod s_internal_fps_method = InternalFPSMethod::None;
@@ -123,6 +127,7 @@ namespace PerformanceMetrics
 
 	void Reset()
 	{
+		s_window_active = false;
 		s_frames_since_last_update = 0;
 		s_unskipped_frames_since_last_update = 0;
 		s_gs_framebuffer_blits_since_last_update = 0;
@@ -160,6 +165,44 @@ namespace PerformanceMetrics
 		return 1000.0 / static_cast<double>(Threading::GetThreadTicksPerSecond()) / static_cast<double>(frames);
 	}
 
+	// Use the same guest frame range in each run. Wall-clock update intervals
+	// otherwise cover different portions of a scene at different speeds.
+	static void LogBenchmarkWindow(Common::Timer::Value now)
+	{
+		constexpr u64 start = 300;
+		constexpr u64 count = 600;
+		static std::array<double, count> intervals;
+		static Common::Timer::Value first, previous;
+		static u64 ee, gs, vu;
+		if (s_frame_number < start || s_frame_number > start + count)
+			return;
+		if (s_frame_number == start)
+		{
+			s_window_active = true;
+			first = previous = now;
+			ee = s_cpu_thread_handle.GetCPUTime();
+			gs = MTGS::GetThreadHandle().GetCPUTime();
+			vu = THREAD_VU1 ? vu1Thread.GetThreadHandle().GetCPUTime() : 0;
+			return;
+		}
+		if (!s_window_active)
+			return;
+		intervals[s_frame_number - start - 1] = Common::Timer::ConvertValueToSeconds(now - previous) * 1000.0;
+		previous = now;
+		if (s_frame_number != start + count)
+			return;
+
+		const double factor = GetCPUTimeToMSFactor(count);
+		const double ee_ms = (s_cpu_thread_handle.GetCPUTime() - ee) * factor;
+		const double gs_ms = (MTGS::GetThreadHandle().GetCPUTime() - gs) * factor;
+		const double vu_ms = THREAD_VU1 ? (vu1Thread.GetThreadHandle().GetCPUTime() - vu) * factor : 0;
+		constexpr size_t rank = count * 95 / 100 - 1;
+		std::nth_element(intervals.begin(), intervals.begin() + rank, intervals.end());
+		std::fprintf(stderr, "[PerfWindow] frames=301-900 mean=%.4f p95=%.4f ee=%.4f vu=%.4f gs=%.4f\n",
+			Common::Timer::ConvertValueToSeconds(now - first) * 1000.0 / count, intervals[rank], ee_ms, vu_ms, gs_ms);
+		std::fflush(stderr);
+	}
+
 	void Update(bool gs_register_write, bool fb_blit, bool is_skipping_present)
 	{
 		if (!is_skipping_present)
@@ -179,6 +222,12 @@ namespace PerformanceMetrics
 		s_frame_number++;
 
 		const Common::Timer::Value now_ticks = Common::Timer::GetCurrentValue();
+		static const bool log_window = [] {
+			const char* env = std::getenv("PCSX2_PERF_LOG");
+			return env && std::strcmp(env, "window") == 0;
+		}();
+		if (log_window)
+			LogBenchmarkWindow(now_ticks);
 		const Common::Timer::Value ticks_diff = now_ticks - s_last_update_time.GetStartValue();
 		const float time = Common::Timer::ConvertValueToSeconds(ticks_diff);
 		if (time < UPDATE_INTERVAL)
@@ -262,7 +311,7 @@ namespace PerformanceMetrics
 			const char* env = std::getenv("PCSX2_PERF_LOG");
 			return env && env[0] != '\0' && env[0] != '0';
 		}();
-		if (s_perf_log)
+		if (s_perf_log && !log_window)
 		{
 			std::fprintf(stderr, "[PerfLog] frame=%llu fps=%.2f ifps=%.2f speed=%.1f ee=%.1f%%/%.2fms vu=%.1f%%/%.2fms gs=%.1f%%/%.2fms",
 				static_cast<unsigned long long>(s_frame_number), s_fps, s_internal_fps, GetSpeed(), s_cpu_thread_usage,
