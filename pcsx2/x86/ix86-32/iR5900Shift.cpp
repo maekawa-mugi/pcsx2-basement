@@ -254,16 +254,10 @@ EERECOMPILE_CODEX(eeRecompileCodeRC2, DSRA32, XMMINFO_WRITED | XMMINFO_READT | X
 // memory, so the RCX move and the Rt->Rd copy disappear. The count is masked to 5/6 bits just like SHL/SHR/SAR.
 // Returns the register holding the count (EEREC_S if allocated, otherwise eax loaded from memory).
 // Needs proper testing on real BMI2 hardware.
-static xRegister64 recShiftCountBMI2(EERecompileInfo info, bool dest_written_first = false)
+static xRegister64 recShiftCountBMI2(EERecompileInfo info)
 {
-	// When Rd is written (loaded with the constant Rt) before the shift and aliases Rs, the count must be copied.
-	if ((info & PROCESS_EE_S) && !(dest_written_first && EEREC_S == EEREC_D))
-		return xRegister64(EEREC_S);
 	if (info & PROCESS_EE_S)
-	{
-		xMOV(rax, xRegister64(EEREC_S));
-		return rax;
-	}
+		return xRegister64(EEREC_S);
 	xMOV(rax, ptr64[&cpuRegs.GPR.r[_Rs_].UL[0]]);
 	return rax;
 }
@@ -273,10 +267,16 @@ static void recShiftV_constt(EERecompileInfo info, const xImpl_Group2& shift, co
 	pxAssert(_Rs_ != 0);
 	if (hasBMI2())
 	{
-		const xRegister64 count = recShiftCountBMI2(info, true);
-		xMOV(xRegister32(EEREC_D), g_cpuConstRegs[_Rt_].UL[0]);
-		shiftx(xRegister32(EEREC_D), xRegister32(count.GetId()), xRegister32(EEREC_D));
-		xMOVSX(xRegister64(EEREC_D), xRegister32(EEREC_D));
+		const xRegister64 count = recShiftCountBMI2(info);
+		const xRegister32 dst(EEREC_D);
+		// BMI2 reads the count before writing Rd. Materialize Rt in the
+		// scratch register on overlap instead of copying the count out.
+		if (count.GetId() == dst.GetId())
+			recProfileEEOp("~BMI2.const_alias32");
+		const xRegister32 data = count.GetId() == dst.GetId() ? eax : dst;
+		xMOV(data, g_cpuConstRegs[_Rt_].UL[0]);
+		shiftx(dst, xRegister32(count.GetId()), data);
+		xMOVSX(xRegister64(EEREC_D), dst);
 		return;
 	}
 	recMoveSToRCX(info);
@@ -311,9 +311,13 @@ static void recDShiftV_constt(EERecompileInfo info, const xImpl_Group2& shift, c
 	pxAssert(_Rs_ != 0);
 	if (hasBMI2())
 	{
-		const xRegister64 count = recShiftCountBMI2(info, true);
-		xMOV64(xRegister64(EEREC_D), g_cpuConstRegs[_Rt_].SD[0]);
-		shiftx(xRegister64(EEREC_D), count, xRegister64(EEREC_D));
+		const xRegister64 count = recShiftCountBMI2(info);
+		const xRegister64 dst(EEREC_D);
+		if (count.GetId() == dst.GetId())
+			recProfileEEOp("~BMI2.const_alias64");
+		const xRegister64 data = count.GetId() == dst.GetId() ? rax : dst;
+		xMOV64(data, g_cpuConstRegs[_Rt_].SD[0]);
+		shiftx(dst, count, data);
 		return;
 	}
 	recMoveSToRCX(info);
