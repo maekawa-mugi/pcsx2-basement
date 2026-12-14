@@ -13,6 +13,13 @@ macro(add_pcsx2_test target)
 		)
 	endif()
 
+	# The zlib-ng DLL is not part of older dependency packages' PATH entries, so
+	# put it next to the test which would otherwise fail to start.
+	if(WIN32)
+		add_custom_command(TARGET ${target} POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:zlib-ng::zlib> $<TARGET_FILE_DIR:${target}>)
+	endif()
+
 	add_dependencies(unittests ${target})
 	add_test(NAME ${target} COMMAND ${target})
 
