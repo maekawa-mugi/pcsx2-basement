@@ -6,9 +6,21 @@
 #include "common/BitUtils.h"
 #include "common/AlignedMalloc.h"
 #include "common/Assertions.h"
+#include "common/HostSys.h"
 
 #include <array>
 #include <cstring>
+
+void GLWaitForSync(GLsync sync)
+{
+	if (IsGpuFenceTpauseEnabled())
+	{
+		if (glClientWaitSync(sync, GL_SYNC_FLUSH_COMMANDS_BIT, 0) != GL_TIMEOUT_EXPIRED)
+			return;
+		ShortGpuFenceSpin();
+	}
+	glClientWaitSync(sync, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED);
+}
 
 GLStreamBuffer::GLStreamBuffer(GLenum target, GLuint buffer_id, u32 size)
 	: m_target(target)
@@ -181,7 +193,7 @@ namespace
 
 		__fi void WaitForSync(GLsync& sync)
 		{
-			glClientWaitSync(sync, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED);
+			GLWaitForSync(sync);
 			glDeleteSync(sync);
 			sync = nullptr;
 		}

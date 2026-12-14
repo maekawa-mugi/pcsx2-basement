@@ -1344,10 +1344,22 @@ void GSDeviceVK::ScanForCommandBufferCompletion()
 	}
 }
 
+static VkResult WaitForFenceWithShortPause(VkDevice device, const VkFence* fence)
+{
+	if (IsGpuFenceTpauseEnabled())
+	{
+		const VkResult result = vkGetFenceStatus(device, *fence);
+		if (result != VK_NOT_READY)
+			return result;
+		ShortGpuFenceSpin();
+	}
+	return vkWaitForFences(device, 1, fence, VK_TRUE, UINT64_MAX);
+}
+
 void GSDeviceVK::WaitForCommandBufferCompletion(u32 index)
 {
 	// Wait for this command buffer to be completed.
-	const VkResult res = vkWaitForFences(m_device, 1, &m_frame_resources[index].fence, VK_TRUE, UINT64_MAX);
+	const VkResult res = WaitForFenceWithShortPause(m_device, &m_frame_resources[index].fence);
 	if (res != VK_SUCCESS)
 	{
 		LOG_VULKAN_ERROR(res, "vkWaitForFences failed: ");
@@ -1620,7 +1632,7 @@ void GSDeviceVK::ExecuteCommandBuffer(WaitType wait_for_completion)
 		if (wait_for_completion == WaitType::Spin)
 		{
 			while (vkGetFenceStatus(m_device, m_frame_resources[current_frame].fence) == VK_NOT_READY)
-				ShortSpin();
+				ShortGpuFenceSpin();
 		}
 		WaitForCommandBufferCompletion(current_frame);
 	}
@@ -1998,7 +2010,7 @@ void GSDeviceVK::WaitForSpinCompletion(u32 index)
 	if (!resources.in_progress)
 		return;
 
-	const VkResult res = vkWaitForFences(m_device, 1, &resources.fence, VK_TRUE, UINT64_MAX);
+	const VkResult res = WaitForFenceWithShortPause(m_device, &resources.fence);
 	if (res != VK_SUCCESS)
 	{
 		LOG_VULKAN_ERROR(res, "vkWaitForFences failed: ");

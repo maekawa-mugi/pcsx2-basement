@@ -8,6 +8,7 @@
 
 #include "common/Console.h"
 #include "common/BitUtils.h"
+#include "common/HostSys.h"
 
 #include "fmt/format.h"
 
@@ -272,7 +273,16 @@ bool GSDownloadTexture11::Map(const GSVector4i& rc)
 		return true;
 
 	D3D11_MAPPED_SUBRESOURCE sr;
-	HRESULT hr = GSDevice11::GetInstance()->GetD3DContext()->Map(m_texture.get(), 0, D3D11_MAP_READ, 0, &sr);
+	ID3D11DeviceContext* const context = GSDevice11::GetInstance()->GetD3DContext();
+	HRESULT hr = DXGI_ERROR_WAS_STILL_DRAWING;
+	if (IsGpuFenceTpauseEnabled())
+	{
+		hr = context->Map(m_texture.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &sr);
+		if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
+			ShortGpuFenceSpin();
+	}
+	if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
+		hr = context->Map(m_texture.get(), 0, D3D11_MAP_READ, 0, &sr);
 	if (FAILED(hr))
 	{
 		Console.Error("GSDownloadTexture11: Map() failed: %08X", hr);

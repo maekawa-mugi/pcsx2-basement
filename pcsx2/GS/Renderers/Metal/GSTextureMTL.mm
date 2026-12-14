@@ -254,13 +254,17 @@ void GSDownloadTextureMTL::Flush()
 	{
 		do
 		{
-			ShortSpin();
+			ShortGpuFenceSpin();
 		}
 		while (!IsCommandBufferCompleted([m_copy_cmdbuffer status]));
 	}
 	else
 	{
-		[m_copy_cmdbuffer waitUntilCompleted];
+		const bool short_pause = IsGpuFenceTpauseEnabled();
+		if (short_pause)
+			ShortGpuFenceSpin();
+		if (!short_pause || !IsCommandBufferCompleted([m_copy_cmdbuffer status]))
+			[m_copy_cmdbuffer waitUntilCompleted];
 	}
 
 	m_copy_cmdbuffer = nil;

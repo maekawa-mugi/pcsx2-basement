@@ -11,6 +11,8 @@
 #include <tuple>
 #include <vector>
 
+void GLWaitForSync(GLsync sync);
+
 /// Provides a buffer for streaming data to the GPU, ideally in write-combined memory.
 class GLStreamBuffer
 {

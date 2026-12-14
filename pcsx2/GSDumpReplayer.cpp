@@ -23,6 +23,7 @@
 
 #include "common/Error.h"
 #include "common/FileSystem.h"
+#include "common/HostSys.h"
 #include "common/Path.h"
 #include "common/StringUtil.h"
 #include "common/Threading.h"
@@ -284,9 +285,8 @@ static void GSDumpReplayerFrameLimit()
 	const s64 sleep = s_next_frame_time - now - ms;
 	if (sleep > ms)
 		Threading::Sleep(static_cast<s32>(sleep / ms));
-	while ((now = GetCPUTicks()) < s_next_frame_time)
-		ShortSpin();
-	s_next_frame_time = std::max(now, s_next_frame_time + s_frame_ticks);
+	ShortWaitUntil(s_next_frame_time);
+	s_next_frame_time = std::max(GetCPUTicks(), s_next_frame_time + s_frame_ticks);
 }
 
 void AdvanceNextLoop()

@@ -725,13 +725,18 @@ void GSDevice12::WaitForFence(u64 fence, bool spin)
 	{
 		u64 value;
 		while ((value = m_fence->GetCompletedValue()) < fence)
-			ShortSpin();
+			ShortGpuFenceSpin();
 		m_completed_fence_value = value;
 	}
 	else
 	{
 		// Try non-blocking check.
 		m_completed_fence_value = m_fence->GetCompletedValue();
+		if (m_completed_fence_value < fence && IsGpuFenceTpauseEnabled())
+		{
+			ShortGpuFenceSpin();
+			m_completed_fence_value = m_fence->GetCompletedValue();
+		}
 		if (m_completed_fence_value < fence)
 		{
 			// Fall back to event.

@@ -4,6 +4,7 @@
 #include "GS/Renderers/OpenGL/GSDeviceOGL.h"
 #include "GS/Renderers/OpenGL/GSTextureOGL.h"
 #include "GS/Renderers/OpenGL/GLState.h"
+#include "GS/Renderers/OpenGL/GLStreamBuffer.h"
 #include "GS/GSExtra.h"
 #include "GS/GSPerfMon.h"
 #include "GS/GSGL.h"
@@ -503,7 +504,7 @@ void GSDownloadTextureOGL::Flush()
 
 	m_needs_flush = false;
 
-	glClientWaitSync(m_sync, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED);
+	GLWaitForSync(m_sync);
 	glDeleteSync(m_sync);
 	m_sync = {};
 }

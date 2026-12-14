@@ -522,7 +522,7 @@ void GSDevice::ThrottlePresentation()
 	else
 		m_last_frame_displayed_time += sleep_period;
 
-	Threading::SleepUntil(m_last_frame_displayed_time);
+	SleepUntilWithShortWait(m_last_frame_displayed_time, GetTickFrequency() / 10000); // 100 us
 }
 
 void GSDevice::ClearRenderTarget(GSTexture* t, u32 c)
