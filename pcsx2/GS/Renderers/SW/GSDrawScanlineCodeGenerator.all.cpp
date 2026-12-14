@@ -3551,7 +3551,6 @@ void GSDrawScanlineCodeGenerator::ReadTexelImplLoadTexLODCached(int lane)
 {
 	mov(rbx, ptr[_m_local + offsetof(GSScanlineLocalData, temp.texbase) + lane * 8]);
 }
-#endif
 
 void GSDrawScanlineCodeGenerator::ReadTexelImplYmm(
 	const Ymm& d0,   const Ymm& d1,
@@ -3675,6 +3674,7 @@ void GSDrawScanlineCodeGenerator::ReadTexelImplYmm(
 		actual.L(clut_done);
 #endif
 }
+#endif
 
 void GSDrawScanlineCodeGenerator::ReadTexelImplSSE4(
 	const Xmm& d0,   const Xmm& d1,
