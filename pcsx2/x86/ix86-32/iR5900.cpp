@@ -2003,6 +2003,12 @@ bool encodeMemcheck()
 // Counter of the block being compiled when the AVX-512 planning profile is on.
 static AVX512Profile::EEBlock* s_profile_block = nullptr;
 
+void recProfileEEOp(const char* name)
+{
+	if (s_profile_block)
+		AVX512Profile::CountOp(s_profile_block->counter, 'E', name);
+}
+
 void recompileNextInstruction(bool delayslot, bool swapped_delay_slot)
 {
 	if (EmuConfig.EnablePatches)
@@ -2096,7 +2102,21 @@ void recompileNextInstruction(bool delayslot, bool swapped_delay_slot)
 
 	const OPCODE& opcode = GetCurrentInstruction();
 	if (s_profile_block)
+	{
 		AVX512Profile::CountOp(s_profile_block->counter, 'E', opcode.Name);
+		if (!std::strcmp(opcode.Name, "PPACB") || !std::strcmp(opcode.Name, "PPACH"))
+		{
+			const bool half = opcode.Name[4] == 'H';
+			if (!_Rd_)
+				recProfileEEOp(half ? "~PPACH.discard" : "~PPACB.discard");
+			else if (!_Rs_ || !_Rt_)
+				recProfileEEOp(half ? "~PPACH.zero" : "~PPACB.zero");
+			else if (_Rs_ == _Rt_)
+				recProfileEEOp(half ? "~PPACH.same" : "~PPACB.same");
+			else
+				recProfileEEOp(half ? "~PPACH.pair" : "~PPACB.pair");
+		}
+	}
 
 	//pxAssert( !(g_pCurInstInfo->info & EEINSTINFO_NOREC) );
 	//Console.Warning("opcode name = %s, it's cycles = %d\n",opcode.Name,opcode.cycles);

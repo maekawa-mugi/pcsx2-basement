@@ -4,6 +4,7 @@
 #include "Common.h"
 #include "R5900OpcodeTables.h"
 #include "iR5900.h"
+#include "EEVectorEmitter.h"
 #include "common/BitUtils.h"
 #include "GS/MultiISA.h"
 #include "cpuinfo.h"
@@ -60,16 +61,11 @@ static void emitHalfwordShuffle(const xRegisterSSE& dst, const xRegisterSSE& src
 alignas(16) static constexpr u8 s_packEvenHalfMask[16] = {0, 1, 4, 5, 8, 9, 12, 13, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80};
 alignas(16) static constexpr u8 s_packEvenByteMask[16] = {0, 2, 4, 6, 8, 10, 12, 14, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80};
 
-// dst = {pack(t) | pack(s) << 64}. Rs == 0 form is a single VPSHUFB (pass s = nullptr). tmp must differ from s/t.
-static void emitPackEvenAVX(const xRegisterSSE& dst, const xRegisterSSE* s, const xRegisterSSE& t,
+// dst = {pack(t) | pack(s) << 64}. tmp must differ from s/t.
+static void emitPackEvenAVX(const xRegisterSSE& dst, const xRegisterSSE& s, const xRegisterSSE& t,
 	const xRegisterSSE& tmp, const u8* mask)
 {
-	if (!s)
-	{
-		xPSHUF.B(dst, t, ptr128[mask]);
-		return;
-	}
-	xPSHUF.B(tmp, *s, ptr128[mask]);
+	xPSHUF.B(tmp, s, ptr128[mask]);
 	xPSHUF.B(dst, t, ptr128[mask]);
 	xPUNPCK.LQDQ(dst, dst, tmp);
 }
@@ -662,33 +658,32 @@ void recPPACW()
 			xPSRL.DQ(xRegisterSSE(EEREC_D), 8);
 		}
 	}
-	else if (avx512.HasCore())
-	{
-		emitPPACGeneralAVX512(xRegisterSSE(EEREC_D), xRegisterSSE(EEREC_S), xRegisterSSE(EEREC_T), 0);
-	}
 	else
 	{
-		int t0reg = _allocTempXMMreg(XMMT_INT);
-		if (EEREC_D == EEREC_T)
-		{
-			xPSHUF.D(xRegisterSSE(t0reg), xRegisterSSE(EEREC_S), 0x88);
-			xPSHUF.D(xRegisterSSE(EEREC_D), xRegisterSSE(EEREC_T), 0x88);
-			xPUNPCK.LQDQ(xRegisterSSE(EEREC_D), xRegisterSSE(t0reg));
-			_freeXMMreg(t0reg);
-		}
-		else
-		{
-			xPSHUF.D(xRegisterSSE(t0reg), xRegisterSSE(EEREC_T), 0x88);
-			xPSHUF.D(xRegisterSSE(EEREC_D), xRegisterSSE(EEREC_S), 0x88);
-			xPUNPCK.LQDQ(xRegisterSSE(t0reg), xRegisterSSE(EEREC_D));
-
-			// swap mmx regs.. don't ask
-			xmmregs[t0reg] = xmmregs[EEREC_D];
-			xmmregs[EEREC_D].inuse = 0;
-		}
+		EEVectorEmitter::PackWords(xRegisterSSE(EEREC_D), xRegisterSSE(EEREC_S), xRegisterSSE(EEREC_T));
 	}
 
 	_clearNeededXMMregs();
+}
+
+static bool recPackSingle(bool halfwords)
+{
+	if (_Rs_ && _Rt_ && _Rs_ != _Rt_)
+		return false;
+	if (!_Rs_ && _Rt_ && avx512.HasCore())
+		return false; // The truncating move needs no mask.
+
+	const unsigned halves = (_Rs_ ? 2u : 0u) | (_Rt_ ? 1u : 0u);
+	EERecompileInfo info = eeRecompileCodeXMM(XMMINFO_WRITED |
+		(_Rt_ ? XMMINFO_READT : (_Rs_ ? XMMINFO_READS : 0)));
+	const xRegisterSSE dst(EEREC_D);
+	if (!halves)
+		xPXOR(dst, dst);
+	else
+		EEVectorEmitter::PackSingle(dst, xRegisterSSE(_Rt_ ? EEREC_T : EEREC_S),
+			ptr128[EEVectorEmitter::packMasks[halfwords][halves].bytes.data()]);
+	_clearNeededXMMregs();
+	return true;
 }
 
 void recPPACH()
@@ -697,6 +692,8 @@ void recPPACH()
 		return;
 
 	EE::Profiler.EmitOp(eeOpcode::PPACH);
+	if (recPackSingle(true))
+		return;
 
 	EERecompileInfo info = eeRecompileCodeXMM((_Rs_ != 0 ? XMMINFO_READS : 0) | XMMINFO_READT | XMMINFO_WRITED);
 	if (avx512.HasCore())
@@ -713,24 +710,10 @@ void recPPACH()
 	}
 	else if (x86Emitter::use_avx)
 	{
-		if (_Rs_ == 0)
-		{
-			emitPackEvenAVX(xRegisterSSE(EEREC_D), nullptr, xRegisterSSE(EEREC_T), xRegisterSSE(EEREC_D), s_packEvenHalfMask);
-		}
-		else
-		{
-			const int t0reg = _allocTempXMMreg(XMMT_INT);
-			const xRegisterSSE s(EEREC_S);
-			emitPackEvenAVX(xRegisterSSE(EEREC_D), &s, xRegisterSSE(EEREC_T), xRegisterSSE(t0reg), s_packEvenHalfMask);
-			_freeXMMreg(t0reg);
-		}
-	}
-	else if (_Rs_ == 0)
-	{
-		xPSHUF.LW(xRegisterSSE(EEREC_D), xRegisterSSE(EEREC_T), 0x88);
-		xPSHUF.HW(xRegisterSSE(EEREC_D), xRegisterSSE(EEREC_D), 0x88);
-		xPSLL.DQ(xRegisterSSE(EEREC_D), 4);
-		xPSRL.DQ(xRegisterSSE(EEREC_D), 8);
+		const int t0reg = _allocTempXMMreg(XMMT_INT);
+		const xRegisterSSE s(EEREC_S);
+		emitPackEvenAVX(xRegisterSSE(EEREC_D), s, xRegisterSSE(EEREC_T), xRegisterSSE(t0reg), s_packEvenHalfMask);
+		_freeXMMreg(t0reg);
 	}
 	else
 	{
@@ -756,6 +739,8 @@ void recPPACB()
 		return;
 
 	EE::Profiler.EmitOp(eeOpcode::PPACB);
+	if (recPackSingle(false))
+		return;
 
 	EERecompileInfo info = eeRecompileCodeXMM((_Rs_ != 0 ? XMMINFO_READS : 0) | XMMINFO_READT | XMMINFO_WRITED);
 	if (avx512.HasCore())
@@ -772,27 +757,9 @@ void recPPACB()
 	}
 	else if (x86Emitter::use_avx)
 	{
-		if (_Rs_ == 0)
-		{
-			emitPackEvenAVX(xRegisterSSE(EEREC_D), nullptr, xRegisterSSE(EEREC_T), xRegisterSSE(EEREC_D), s_packEvenByteMask);
-		}
-		else
-		{
-			const int t0reg = _allocTempXMMreg(XMMT_INT);
-			const xRegisterSSE s(EEREC_S);
-			emitPackEvenAVX(xRegisterSSE(EEREC_D), &s, xRegisterSSE(EEREC_T), xRegisterSSE(t0reg), s_packEvenByteMask);
-			_freeXMMreg(t0reg);
-		}
-	}
-	else if (_Rs_ == 0)
-	{
 		const int t0reg = _allocTempXMMreg(XMMT_INT);
-
-		xPSLL.W(xRegisterSSE(EEREC_D), xRegisterSSE(EEREC_T), 8);
-		xPXOR(xRegisterSSE(t0reg), xRegisterSSE(t0reg));
-		xPSRL.W(xRegisterSSE(EEREC_D), 8);
-		xPACK.USWB(xRegisterSSE(EEREC_D), xRegisterSSE(t0reg));
-
+		const xRegisterSSE s(EEREC_S);
+		emitPackEvenAVX(xRegisterSSE(EEREC_D), s, xRegisterSSE(EEREC_T), xRegisterSSE(t0reg), s_packEvenByteMask);
 		_freeXMMreg(t0reg);
 	}
 	else

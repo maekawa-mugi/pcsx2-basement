@@ -34,9 +34,7 @@ void mVUloadReg(const xmm& reg, xAddressVoid ptr, int xyzw)
 
 void mVUloadIreg(const xmm& reg, int xyzw, VURegs* vuRegs)
 {
-	xMOVSSZX(reg, ptr32[&vuRegs->VI[REG_I].UL]);
-	if (!_XYZWss(xyzw))
-		xSHUF.PS(reg, reg, 0);
+	EEVectorEmitter::LoadI(reg, ptr32[&vuRegs->VI[REG_I].UL], _XYZWss(xyzw));
 }
 
 // Modifies the Source Reg!

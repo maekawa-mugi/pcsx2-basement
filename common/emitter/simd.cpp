@@ -735,6 +735,12 @@ namespace x86Emitter
 		EmitEVEX128(SIMDInstructionInfo(0x83).p66().m0f38().i().w(), dst, ctrl, data, k0, false);
 	}
 
+	void xVBROADCASTSS(const xRegisterSSE& dst, const xIndirect32& src)
+	{
+		pxAssert(use_avx && dst.GetId() < 16);
+		EmitVEX(SIMDInstructionInfo(0x18).p66().f().m0f38(), dst, 0, src);
+	}
+
 	void xVPBROADCASTD(const xRegisterSSE& dst, const xRegister32& src)
 	{
 		EmitEVEX128(SIMDInstructionInfo(0x7c).p66().m0f38().i(), dst, xmm0, xRegisterSSE(src.GetId()), k0, false);

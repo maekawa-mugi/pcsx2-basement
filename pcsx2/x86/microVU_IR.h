@@ -4,6 +4,7 @@
 #pragma once
 #include "microVU.h"
 #include "AVX512Profile.h"
+#include "EEVectorEmitter.h"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -445,17 +446,16 @@ protected:
 		{
 			if (gprMap[i].VIreg == REG_I)
 			{
-				xMOVDZX(reg, xRegister32(i));
-				if (!_XYZWss(xyzw))
-					xSHUF.PS(reg, reg, 0);
-
+				if (profileBlock)
+					AVX512Profile::CountOp(profileBlock->counter, '0' + index, _XYZWss(xyzw) ? "~I.gpr_scalar" : "~I.gpr_vector");
+				EEVectorEmitter::LoadI(reg, xRegister32(i), _XYZWss(xyzw));
 				return;
 			}
 		}
 
-		xMOVSSZX(reg, ptr32[&getVI(REG_I)]);
-		if (!_XYZWss(xyzw))
-			xSHUF.PS(reg, reg, 0);
+		if (profileBlock)
+			AVX512Profile::CountOp(profileBlock->counter, '0' + index, _XYZWss(xyzw) ? "~I.mem_scalar" : "~I.mem_vector");
+		EEVectorEmitter::LoadI(reg, ptr32[&getVI(REG_I)], _XYZWss(xyzw));
 	}
 
 	void touchVF(int vfreg)

@@ -72,6 +72,8 @@ bool TrySwapDelaySlot(u32 rs, u32 rt, u32 rd, bool allow_loadstore);
 void SaveBranchState();
 void LoadBranchState();
 
+void recProfileEEOp(const char* name);
+
 void recompileNextInstruction(bool delayslot, bool swapped_delay_slot);
 u32 recFetchInstruction(u32 address);
 void SetBranchReg();

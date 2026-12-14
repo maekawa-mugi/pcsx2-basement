@@ -621,6 +621,7 @@ namespace x86Emitter
 	extern void xVPSRAQImm(const xRegisterSSE& dst, const xRegisterSSE& src, u8 imm8);
 	extern void xVPSRAVD(const xRegisterSSE& dst, const xRegisterSSE& src, const xRegisterSSE& counts);
 	extern void xVPMULTISHIFTQB(const xRegisterSSE& dst, const xRegisterSSE& ctrl, const xRegisterSSE& data);
+	extern void xVBROADCASTSS(const xRegisterSSE& dst, const xIndirect32& src);
 	extern void xVPBROADCASTD(const xRegisterSSE& dst, const xRegister32& src);
 	extern void xVPBROADCASTB(const xRegisterSSE& dst, const xRegister32& src);
 	extern void xVPERMI2B(const xRegisterSSE& dst, const xRegisterSSE& table0, const xRegisterSSE& table1);
