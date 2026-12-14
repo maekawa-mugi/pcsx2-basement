@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #pragma once
+#include "GS/MultiISA.h"
+#include "microVU_StatusEmitter.h"
 
 //------------------------------------------------------------------
 // Micro VU - Pass 2 Functions
@@ -48,24 +50,18 @@ __fi void mVUallocSFLAGb(const x32& reg, int fInstance)
 __ri void mVUallocSFLAGc(const x32& reg, const x32& regT, int fInstance)
 {
 	mVUallocSFLAGa(regT, fInstance);
-	xMOV(reg, regT);
-	xAND(reg, 0x7777);
-	xADD(reg, 0x7777);
-	xOR(reg, regT);
-	xAND(reg, 0x8888);
-	xMUL(reg, reg, 0x249);
-	xSHR(reg, 12);
-	xAND(reg, 0xf);
-	xROR(xRegister8(reg), 2);
-	xAND(regT, 0xffff0000); // DS/DI/OS/US/D/I/O/U Bits
-	xSHR(regT, 14);
-	xOR(reg, regT);
+	VUStatusEmitter::Normalize(reg, regT, g_cpu.hasFastPext, ptr32[&VUStatusEmitter::nibbleMask]);
 }
 
 // Denormalizes Status Flag; destroys tmp1/tmp2
 __ri void mVUallocSFLAGd(u32* memAddr, const x32& reg = eax, const x32& tmp1 = ecx, const x32& tmp2 = edx)
 {
 	xMOV(reg, ptr32[memAddr]);
+	if (g_cpu.hasFastPext)
+	{
+		VUStatusEmitter::Expand(reg, tmp1);
+		return;
+	}
 	xMOV(tmp2, reg);
 	xSHR(reg, 3);
 	xAND(reg, 0x18);

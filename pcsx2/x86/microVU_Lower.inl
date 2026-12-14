@@ -1722,6 +1722,7 @@ mVUop(mVU_FSAND)
 		if (_Imm12_ & 0x0c30) DevCon.WriteLn(Color_Green, "mVU_FSAND: Checking I/D/IS/DS Flags");
 		if (_Imm12_ & 0x030c) DevCon.WriteLn(Color_Green, "mVU_FSAND: Checking U/O/US/OS Flags");
 		const xRegister32& reg = mVU.regAlloc->allocGPR(-1, _It_, mVUlow.backupVI);
+		mVU.profiler.Count("~status.normalize_read");
 		mVUallocSFLAGc(reg, gprT1, sFLAG.read);
 		xAND(reg, _Imm12_);
 		mVU.regAlloc->clearNeeded(reg);
@@ -1737,6 +1738,7 @@ mVUop(mVU_FSOR)
 	pass2
 	{
 		const xRegister32& reg = mVU.regAlloc->allocGPR(-1, _It_, mVUlow.backupVI);
+		mVU.profiler.Count("~status.normalize_read");
 		mVUallocSFLAGc(reg, gprT2, sFLAG.read);
 		xOR(reg, _Imm12_);
 		mVU.regAlloc->clearNeeded(reg);

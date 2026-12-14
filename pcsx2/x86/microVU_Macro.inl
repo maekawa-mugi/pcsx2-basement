@@ -68,6 +68,7 @@ void setupMacroOp(int mode, const char* opName)
 		if (!CHECK_VU_FLAGHACK || (g_pCurInstInfo->info & EEINST_COP2_DENORMALIZE_STATUS_FLAG))
 		{
 			// flags are normalized, so denormalize before running the first instruction
+			recProfileEEOp("~status.expand");
 			mVUallocSFLAGd(&vu0Regs.VI[REG_STATUS_FLAG].UL, gprF0, eax, ecx);
 		}
 		else
@@ -93,6 +94,7 @@ void endMacroOp(int mode)
 		if (!CHECK_VU_FLAGHACK || g_pCurInstInfo->info & EEINST_COP2_NORMALIZE_STATUS_FLAG)
 		{
 			// Normalize
+			recProfileEEOp("~status.normalize");
 			mVUallocSFLAGc(eax, gprF0, 0);
 			xMOV(ptr32[&vu0Regs.VI[REG_STATUS_FLAG].UL], eax);
 			if (CHECK_VU_SOFT(0))
@@ -553,6 +555,7 @@ static void recCTC2()
 			const int xmmtemp = _allocTempXMMreg(XMMT_INT);
 
 			//Need to update the sticky flags for microVU
+			recProfileEEOp("~status.expand");
 			mVUallocSFLAGd(&vu0Regs.VI[REG_STATUS_FLAG].UL);
 			if (x86Emitter::avx512.HasCore())
 			{

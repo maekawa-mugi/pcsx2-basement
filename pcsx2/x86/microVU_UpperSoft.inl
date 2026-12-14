@@ -331,15 +331,8 @@ static void mVUemitUpperStatusFromMacFlags(const MacFlags& mac_flags, const xInd
 	xMOV(eax, mac_flags);
 	if (g_cpu.hasFastPext)
 	{
-		xMOV(ecx, eax);
-		xSHR(ecx, 2);
-		xOR(eax, ecx);
-		xMOV(ecx, eax);
-		xSHR(ecx, 1);
-		xOR(eax, ecx);
-		xAND(eax, 0x1111);
-		xMOV(ecx, 0x1111);
-		xPEXT(ecx, eax, ecx);
+		VUStatusEmitter::Reduce(ecx, eax);
+		xPEXT(ecx, ecx, ptr32[&VUStatusEmitter::nibbleMask]);
 		xMOV(status_flags, ecx);
 		return;
 	}
@@ -464,7 +457,7 @@ static void mVUemitSoftMFlagWriteback(microVU& mVU, int result_offset)
 	}
 }
 
-static void mVUemitSoftMaskInactiveAccFlags(microVU& mVU, int result_offset)
+static void mVUemitSoftMaskInactiveAccFlags(microVU& mVU, int result_offset, bool multiply_add)
 {
 	const auto resultPtr = [result_offset](int offset) {
 		return ptr32[rsp + result_offset + offset];
@@ -472,10 +465,15 @@ static void mVUemitSoftMaskInactiveAccFlags(microVU& mVU, int result_offset)
 	const u32 lane_mask = static_cast<u32>(_X_Y_Z_W);
 	const u32 mac_mask = lane_mask | (lane_mask << 4) | (lane_mask << 8) | (lane_mask << 12);
 
-	xAND(resultPtr(offsetof(VuSoftFmacJitResult, mac_flags)), mac_mask);
+	if (lane_mask != 0xf || mFLAG.doFlag)
+		xAND(resultPtr(offsetof(VuSoftFmacJitResult, mac_flags)), mac_mask);
+	if (!mVUupperSoftNeedsStatusValue(mVU))
+		return;
 	mVUemitUpperStatusFromMacFlags(
 		resultPtr(offsetof(VuSoftFmacJitResult, mac_flags)),
 		resultPtr(offsetof(VuSoftFmacJitResult, status_flags)));
+	if (!multiply_add)
+		return;
 	xOR(gprT2, resultPtr(offsetof(VuSoftFmacJitResult, mul_stage_status_flags)));
 	xMOV(resultPtr(offsetof(VuSoftFmacJitResult, sticky_status_flags)), gprT2);
 }
@@ -517,7 +515,7 @@ static void mVUemitSoftSFlagWriteback(microVU& mVU, const x32& current, const x3
 static void mVUemitSoftFlagWriteback(microVU& mVU, int result_offset, VuUpperFmacSoftDescriptor op)
 {
 	if (op.WritesAcc() && (mFLAG.doFlag || mVUupperSoftNeedsStatusValue(mVU)))
-		mVUemitSoftMaskInactiveAccFlags(mVU, result_offset);
+		mVUemitSoftMaskInactiveAccFlags(mVU, result_offset, op.IsMultiplyAdd());
 	mVUemitSoftMFlagWriteback(mVU, result_offset);
 	if (mVUupperSoftNeedsStatusValue(mVU))
 	{
@@ -525,9 +523,10 @@ static void mVUemitSoftFlagWriteback(microVU& mVU, int result_offset, VuUpperFma
 			return ptr32[rsp + result_offset + offset];
 		};
 		xMOV(edx, resultPtr(offsetof(VuSoftFmacJitResult, status_flags)));
-		xMOV(ecx, op.IsMultiplyAdd() ?
-					  resultPtr(offsetof(VuSoftFmacJitResult, sticky_status_flags)) :
-					  resultPtr(offsetof(VuSoftFmacJitResult, status_flags)));
+		if (op.IsMultiplyAdd())
+			xMOV(ecx, resultPtr(offsetof(VuSoftFmacJitResult, sticky_status_flags)));
+		else
+			xMOV(ecx, edx);
 		mVUemitSoftSFlagWriteback(mVU, edx, ecx);
 	}
 }

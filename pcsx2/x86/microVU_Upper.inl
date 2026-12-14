@@ -252,15 +252,10 @@ static void mVUupdateFlags(mV, const xmm& reg, const xmm& regT1in = xEmptyReg, c
 		xCMPEQ.PS(regT1, regT2); // Set all F's if each vector is zero
 		xMOVMSKPS(gprT2, regT1); // Used for Zero Flag Calculation
 
-		if (AND_XYZW != 0xf) // full XYZW: MOVMSKPS already yields exactly 4 bits
-			xAND(mReg, AND_XYZW); // Grab "Is Signed" bits from the previous calculation
 		xSHL(mReg, 4);
-
-		//-------------------------Check for Zero flags------------------------------
-
-		if (AND_XYZW != 0xf)
-			xAND(gprT2, AND_XYZW); // Grab "Is Zero" bits from the previous calculation
 		xOR(mReg, gprT2);
+		if (AND_XYZW != 0xf)
+			xAND(mReg, AND_XYZW | (AND_XYZW << 4));
 	}
 
 	//-------------------------Overflow Flags-----------------------------------
@@ -879,39 +874,14 @@ mVUop(mVU_CLIP)
 	{
 		const xmm& Fs = mVU.regAlloc->allocReg(_Fs_, 0, 0xf);
 		const xmm& Ft = mVU.regAlloc->allocReg(_Ft_, 0, 0x1);
-		// AVX-512: zero denormal lanes with VPTESTMD (memory operand) + a zeroing mask (2 instructions, no second
-		// temporary). SoftFloat keeps k1-k5 as scratch, so it stays on the legacy sequence.
-		// Needs proper testing.
-		const bool useK = x86Emitter::avx512.HasCore() && !CHECK_VU_SOFT(mVU.index);
 		const xmm& t1 = mVU.regAlloc->allocReg();
-		const xmm& t2 = useK ? xEmptyReg : mVU.regAlloc->allocReg();
 
 		mVUunpack_xyzw(Ft, Ft, 0);
 		mVUallocCFLAGa(mVU, gprT1, cFLAG.lastWrite);
 		xSHL(gprT1, 6);
 
-		if (useK)
-		{
-			xVPTESTMD(k1, Fs, ptr128[mVUglob.exponent]); // exponent != 0
-			xVPTERNLOGD(t1, Fs, Fs, 0xcc, k1, true); // Fs where normal, else 0
-		}
-		else
-		{
-		xPAND    (t1, Fs, ptr128[mVUglob.exponent]);
-		xPXOR    (t2, t2);
-		xPCMP.EQD(t1, t2); // Denormal check
-		xPANDN   (t1, Fs); // If denormal, set to zero, which can't be greater than any nonnegative denormal in Ft
-		}
-		xPAND    (Ft, ptr128[mVUglob.absclip]);
-
-		xPXOR    (Fs, t1, ptr128[mVUglob.signbit]); // Negate
-		xPCMP.GTD(t1, Ft); // +w, +z, +y, +x
-		xPCMP.GTD(Fs, Ft); // -w, -z, -y, -x
-
-		xPBLEND.W (Fs, t1, 0x55); // Squish together
-		xPACK.SSWB(Fs, Fs);       // Convert u16 to u8
-		xPMOVMSKB (gprT2, Fs);    // Get bitmask
-		xAND      (gprT2, 0x3f);  // Mask unused stuff
+		VUStatusEmitter::Clip(gprT2, Fs, Ft, t1, ptr128[mVUglob.absclip],
+			ptr128[s_vu_soft_mantissa], ptr128[mVUglob.signbit]);
 		xAND      (gprT1, 0xffffff);
 		xOR       (gprT1, gprT2);
 
@@ -919,8 +889,6 @@ mVUop(mVU_CLIP)
 		mVU.regAlloc->clearNeeded(Fs);
 		mVU.regAlloc->clearNeeded(Ft);
 		mVU.regAlloc->clearNeeded(t1);
-		if (!useK)
-			mVU.regAlloc->clearNeeded(t2);
 		mVU.profiler.EmitOp(opCLIP);
 	}
 	pass3

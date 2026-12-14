@@ -72,6 +72,7 @@ void mVUDTendProgram(mV, microFlagCycles* mFC, int isEbit)
 	}
 
 	// Save MAC, Status and CLIP Flag Instances
+	mVU.profiler.Count("~status.normalize_exit");
 	mVUallocSFLAGc(gprT1, gprT2, fStatus);
 	xMOV(ptr32[&mVU.regs().VI[REG_STATUS_FLAG].UL], gprT1);
 	mVUallocMFLAGa(mVU, gprT1, fMac);
@@ -188,6 +189,7 @@ void mVUendProgram(mV, microFlagCycles* mFC, int isEbit)
 	}
 
 	// Save MAC, Status and CLIP Flag Instances
+	mVU.profiler.Count("~status.normalize_exit");
 	mVUallocSFLAGc(gprT1, gprT2, fStatus);
 	xMOV(ptr32[&mVU.regs().VI[REG_STATUS_FLAG].UL], gprT1);
 	mVUallocMFLAGa(mVU, gprT1, fMac);
