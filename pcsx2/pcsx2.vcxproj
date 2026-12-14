@@ -558,6 +558,7 @@
     <ClCompile Include="USB\usb-hid\usb-hid.cpp" />
     <ClCompile Include="USB\usb-lightgun\guncon2.cpp" />
     <ClCompile Include="USB\usb-mic\audiodev-cubeb.cpp" />
+    <ClCompile Include="USB\usb-mic\audiodev-voicevox.cpp" />
     <ClCompile Include="USB\usb-mic\usb-headset.cpp" />
     <ClCompile Include="USB\usb-mic\usb-mic.cpp" />
     <ClCompile Include="USB\usb-msd\usb-msd.cpp" />
@@ -1043,6 +1044,7 @@
     <ClInclude Include="USB\usb-lightgun\guncon2.h" />
     <ClInclude Include="USB\usb-mic\audio.h" />
     <ClInclude Include="USB\usb-mic\audiodev-cubeb.h" />
+    <ClInclude Include="USB\usb-mic\audiodev-voicevox.h" />
     <ClInclude Include="USB\usb-mic\audiodev-noop.h" />
     <ClInclude Include="USB\usb-mic\audiodev.h" />
     <ClInclude Include="USB\usb-mic\usb-headset.h" />

@@ -35,6 +35,7 @@
 #include "pcsx2/GSDumpReplayer.h"
 #include "pcsx2/GameList.h"
 #include "pcsx2/Host.h"
+#include "pcsx2/USB/usb-mic/audiodev-voicevox.h"
 #include "pcsx2/ImGui/FullscreenUI.h"
 #include "pcsx2/MTGS.h"
 #include "pcsx2/PerformanceMetrics.h"
@@ -56,7 +57,11 @@
 #include <QtCore/QDir>
 #include <QtGui/QCloseEvent>
 #include <QtWidgets/QFileDialog>
+#include <QtWidgets/QDialog>
 #include <QtWidgets/QInputDialog>
+#include <QtWidgets/QLabel>
+#include <QtWidgets/QLineEdit>
+#include <QtWidgets/QVBoxLayout>
 #include <QtWidgets/QMessageBox>
 #include <QtWidgets/QProgressBar>
 #include <QtWidgets/QSlider>
@@ -560,6 +565,49 @@ void MainWindow::connectSignals()
 	connect(m_ui.actionAbout, &QAction::triggered, this, &MainWindow::onAboutActionTriggered);
 	connect(m_ui.actionCheckForUpdates, &QAction::triggered, this, [this]() { checkForUpdates(true, true); });
 	connect(m_ui.actionOpenDataDirectory, &QAction::triggered, this, &MainWindow::onToolsOpenDataDirectoryTriggered);
+
+	// Experimental, needs proper testing: type text that a VOICEVOX "microphone" speaks into the game.
+	{
+		QAction* speak = new QAction(tr("VOICEVOX &Speak..."), this);
+		speak->setShortcut(QKeySequence(Qt::Key_F9));
+		speak->setShortcutContext(Qt::ApplicationShortcut);
+		m_ui.menuTools->addAction(speak);
+		connect(speak, &QAction::triggered, this, [this]() {
+			static QPointer<QDialog> dlg;
+			if (dlg)
+			{
+				dlg->show();
+				dlg->raise();
+				dlg->activateWindow();
+				return;
+			}
+			dlg = new QDialog(this);
+			dlg->setAttribute(Qt::WA_DeleteOnClose);
+			dlg->setWindowTitle(tr("VOICEVOX Speak"));
+			QVBoxLayout* lay = new QVBoxLayout(dlg);
+			QLabel* status = new QLabel(tr("Press Enter to send. Select \"VOICEVOX\" as the USB microphone input device."), dlg);
+			QLineEdit* edit = new QLineEdit(dlg);
+			edit->setMinimumWidth(420);
+			lay->addWidget(edit);
+			lay->addWidget(status);
+			connect(edit, &QLineEdit::returnPressed, dlg, [edit, status]() {
+				const QString t = edit->text().trimmed();
+				if (t.isEmpty())
+					return;
+				if (usb_mic::audiodev_voicevox::Speak(t.toStdString()))
+				{
+					status->setText(tr("Sent: %1").arg(t));
+					edit->clear();
+				}
+				else
+				{
+					status->setText(tr("No VOICEVOX microphone is active (start a game with it selected)."));
+				}
+			});
+			dlg->show();
+			edit->setFocus();
+		});
+	}
 	connect(m_ui.actionCoverDownloader, &QAction::triggered, this, &MainWindow::onToolsCoverDownloaderTriggered);
 	connect(m_ui.actionControllerTester, &QAction::triggered, this, &MainWindow::onToolsControllerTesterTriggered);
 	connect(m_ui.actionGridViewShowTitles, &QAction::triggered, m_game_list_widget, &GameListWidget::setShowCoverTitles);

@@ -399,6 +399,7 @@ set(pcsx2USBSources
 	USB/usb-hid/usb-hid.cpp
 	USB/usb-lightgun/guncon2.cpp
 	USB/usb-mic/audiodev-cubeb.cpp
+	USB/usb-mic/audiodev-voicevox.cpp
 	USB/usb-mic/usb-headset.cpp
 	USB/usb-mic/usb-mic.cpp
 	USB/usb-msd/usb-msd.cpp
@@ -436,6 +437,7 @@ set(pcsx2USBHeaders
 	USB/usb-lightgun/guncon2.h
 	USB/usb-mic/audio.h
 	USB/usb-mic/audiodev-cubeb.h
+	USB/usb-mic/audiodev-voicevox.h
 	USB/usb-mic/audiodev-noop.h
 	USB/usb-mic/audiodev.h
 	USB/usb-mic/usb-headset.h

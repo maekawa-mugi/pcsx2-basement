@@ -31,6 +31,7 @@
 #include "USB/usb-mic/audio.h"
 #include "USB/usb-mic/usb-headset.h"
 #include "USB/usb-mic/audiodev.h"
+#include "USB/usb-mic/audiodev-voicevox.h"
 #include "USB/USB.h"
 #include "StateWrapper.h"
 
@@ -893,6 +894,7 @@ namespace usb_mic
 	{
 		HeadsetState* s = new HeadsetState();
 
+		usb_mic::audiodev_voicevox::LoadSettings(si);
 		std::string input_devname(USB::GetConfigString(si, port, TypeName(), "input_device_name"));
 		std::string output_devname(USB::GetConfigString(si, port, TypeName(), "output_device_name"));
 		const s32 input_latency = USB::GetConfigInt(si, port, TypeName(), "input_latency", AudioDevice::DEFAULT_LATENCY);

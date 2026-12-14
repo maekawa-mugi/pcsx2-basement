@@ -32,6 +32,7 @@
 #include "USB/usb-mic/audiodev.h"
 #include "USB/usb-mic/audiodev-noop.h"
 #include "USB/usb-mic/audiodev-cubeb.h"
+#include "USB/usb-mic/audiodev-voicevox.h"
 #include "USB/usb-mic/audio.h"
 #include "USB/USB.h"
 #include "Host.h"
@@ -1073,6 +1074,7 @@ namespace usb_mic
 		if (subtype >= MIC_COUNT)
 			return nullptr;
 
+		usb_mic::audiodev_voicevox::LoadSettings(si);
 		SINGSTARMICState* s = new SINGSTARMICState();
 
 		if (dual_mic)
@@ -1294,12 +1296,17 @@ std::unique_ptr<AudioDevice> AudioDevice::CreateNoopDevice(AudioDir dir, u32 cha
 
 std::unique_ptr<AudioDevice> AudioDevice::CreateDevice(AudioDir dir, u32 channels, std::string devname, s32 latency)
 {
+	if (dir == AUDIODIR_SOURCE && devname == usb_mic::audiodev_voicevox::DEVICE_NAME)
+		return std::make_unique<usb_mic::audiodev_voicevox::VoicevoxAudioDevice>(dir, channels, latency);
 	return std::make_unique<usb_mic::audiodev_cubeb::CubebAudioDevice>(dir, channels, std::move(devname), latency);
 }
 
 std::vector<std::pair<std::string, std::string>> AudioDevice::GetInputDeviceList()
 {
-	return usb_mic::audiodev_cubeb::CubebAudioDevice::GetDeviceList(true);
+	auto list = usb_mic::audiodev_cubeb::CubebAudioDevice::GetDeviceList(true);
+	// Works even when cubeb failed to initialize.
+	list.emplace_back(usb_mic::audiodev_voicevox::DEVICE_NAME, TRANSLATE_SV("USB", "VOICEVOX (text file to speech)"));
+	return list;
 }
 
 std::vector<std::pair<std::string, std::string>> AudioDevice::GetOutputDeviceList()
