@@ -204,7 +204,7 @@ namespace usb_mic
 				mSpeaker = s_cfg_speaker;
 			}
 			mInputPath = Path::Combine(EmuFolders::DataRoot, "voicevox_say.txt");
-			mLatencyFrames = (mSampleRate * std::max(latency, 1)) / 1000u;
+			mLatencyFrames = (mSampleRate * (std::max)(latency, 1)) / 1000u;
 			mLastTick = std::chrono::steady_clock::now();
 		}
 
@@ -256,7 +256,7 @@ namespace usb_mic
 			const auto now = std::chrono::steady_clock::now();
 			const double sec = std::chrono::duration<double>(now - mLastTick).count();
 			mLastTick = now;
-			const u32 due = std::min<u32>(static_cast<u32>(sec * mSampleRate), mLatencyFrames);
+			const u32 due = (std::min<u32>)(static_cast<u32>(sec * mSampleRate), mLatencyFrames);
 			// Only pad silence when speech is not currently pending.
 			if (mQueue.size() < due)
 				mQueue.insert(mQueue.end(), due - mQueue.size(), 0);
@@ -267,7 +267,7 @@ namespace usb_mic
 		uint32_t VoicevoxAudioDevice::GetBuffer(int16_t* buff, uint32_t frames)
 		{
 			std::lock_guard<std::mutex> lk(mMutex);
-			const u32 n = std::min<u32>(frames, static_cast<u32>(mQueue.size()));
+			const u32 n = (std::min<u32>)(frames, static_cast<u32>(mQueue.size()));
 			const u32 ch = GetChannels();
 			for (u32 i = 0; i < n; i++)
 			{
@@ -290,7 +290,7 @@ namespace usb_mic
 			{
 				const double p = static_cast<double>(i) * src_rate / mSampleRate;
 				const size_t i0 = static_cast<size_t>(p);
-				const size_t i1 = std::min(i0 + 1, pcm.size() - 1);
+				const size_t i1 = (std::min)(i0 + 1, pcm.size() - 1);
 				const double f = p - i0;
 				mQueue.push_back(static_cast<int16_t>(pcm[i0] * (1.0 - f) + pcm[i1] * f));
 			}
@@ -336,7 +336,7 @@ namespace usb_mic
 				}
 				else if (std::memcmp(d + p, "data", 4) == 0)
 				{
-					const size_t avail = std::min<size_t>(len, body.size() - p - 8);
+					const size_t avail = (std::min<size_t>)(len, body.size() - p - 8);
 					if (bits != 16 || ch == 0)
 						return false;
 					const size_t frames = avail / (2 * ch);

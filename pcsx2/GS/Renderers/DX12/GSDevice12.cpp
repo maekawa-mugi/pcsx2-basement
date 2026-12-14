@@ -232,11 +232,16 @@ uint SDKVersion(const std::string& path)
 	return file_ver->dwFileVersionMS & 0xFFFF;
 }
 
-void GSDevice12::LoadAgilitySDK()
+void GSDevice12::LoadAgilitySDK(bool& debug_layer_version_mismatch)
 {
 	static bool agility_loaded = false;
+	static bool cached_debug_layer_version_mismatch = false;
+
 	if (agility_loaded)
+	{
+		debug_layer_version_mismatch = cached_debug_layer_version_mismatch;
 		return;
+	}
 
 	// On older versions of Windows 10 (example 2019 LTSC) D3D12GetInterface may fail because it doesn't exist,
 	// in such case we can check if D3D12GetInterface exists first.
@@ -292,7 +297,16 @@ void GSDevice12::LoadAgilitySDK()
 		return;
 	}
 
+	// Check if the debug layer and core version match when enabling debug device.
+	const std::string debug_layers_path = Path::Combine(sdk_path, "D3D12SDKLayers.dll");
+	if (FileSystem::FileExists(debug_layers_path.c_str()))
+	{
+		const uint debug_layers_version = SDKVersion(debug_layers_path);
+		cached_debug_layer_version_mismatch = debug_layers_version == 0 || agility_version != debug_layers_version;
+	}
+
 	agility_loaded = true;
+	debug_layer_version_mismatch = cached_debug_layer_version_mismatch;
 }
 
 bool GSDevice12::CreateDevice(u32& vendor_id)
@@ -309,21 +323,30 @@ bool GSDevice12::CreateDevice(u32& vendor_id)
 	HRESULT hr;
 
 	// Load the Agility SDK
-	LoadAgilitySDK();
+	bool debug_layer_version_mismatch = false;
+	LoadAgilitySDK(debug_layer_version_mismatch);
 
 	// Enabling the debug layer will fail if the Graphics Tools feature is not installed.
 	if (enable_debug_layer)
 	{
-		ComPtr<ID3D12Debug1> debug12;
-		hr = D3D12GetDebugInterface(IID_PPV_ARGS(debug12.put()));
-		if (SUCCEEDED(hr))
+		if (!debug_layer_version_mismatch)
 		{
-			debug12->EnableDebugLayer();
-			debug12->SetEnableGPUBasedValidation(true);
+			ComPtr<ID3D12Debug1> debug12;
+			hr = D3D12GetDebugInterface(IID_PPV_ARGS(debug12.put()));
+			if (SUCCEEDED(hr))
+			{
+				debug12->EnableDebugLayer();
+				debug12->SetEnableGPUBasedValidation(true);
+			}
+			else
+			{
+				Console.Error("D3D12: Debug layer requested but not available.");
+				enable_debug_layer = false;
+			}
 		}
 		else
 		{
-			Console.Error("D3D12: Debug layer requested but not available.");
+			Console.Error("D3D12: Debug layer requested but not available due to version mismatch.");
 			enable_debug_layer = false;
 		}
 	}
@@ -1205,7 +1228,10 @@ bool GSDevice12::CreateSwapChain()
 			m_command_queue.get(), window_hwnd, &swap_chain_desc, nullptr, nullptr, m_swap_chain.put());
 
 		if (FAILED(hr))
-			Console.Warning("D3D12: Failed to create windowed swap chain.");
+		{
+			Console.Error("D3D12: Failed to create windowed swap chain: 0x%08X", hr);
+			return false;
+		}
 	}
 
 	// MWA needs to be called on the correct factory.
@@ -1604,7 +1630,7 @@ bool GSDevice12::CheckFeatures(const u32& vendor_id)
 	Console.WriteLnFmt("D3D12: Casting Fully Typed Formats: {}", m_typed_casting_supported ? "Supported" : "Not Supported");
 
 	D3D12_FEATURE_DATA_D3D12_OPTIONS5 device_options5 = {};
-	hr = m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &device_options5, sizeof(device_options5));
+	hr = CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &device_options5, sizeof(device_options5));
 	m_render_pass_tier = SUCCEEDED(hr) ? device_options5.RenderPassesTier : D3D12_RENDER_PASS_TIER_0;
 	Console.WriteLnFmt("D3D12: Render Passes: Tier {}", static_cast<u32>(m_render_pass_tier));
 

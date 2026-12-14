@@ -1701,7 +1701,7 @@ bool TrySwapDelaySlot(u32 rs, u32 rt, u32 rd, bool allow_loadstore)
 		case 9: // ADDIU
 		case 10: // SLTI
 		case 11: // SLTIU
-		case 12: // ANDIU
+		case 12: // ANDI
 		case 13: // ORI
 		case 14: // XORI
 		case 24: // DADDI
@@ -1751,8 +1751,12 @@ bool TrySwapDelaySlot(u32 rs, u32 rt, u32 rd, bool allow_loadstore)
 		case 57: // SWC1
 		case 54: // LQC2
 		case 62: // SQC2
-			// fprintf(stderr, "SWAPPING coprocessor load delay slot (block %08X) %08X %s\n", s_pCurBlockEx->startpc, pc, disasm.c_str());
-			break;
+		{
+			// If link register is used as a base, it could point to bad memory.
+			if (!allow_loadstore || (rd != 0 && rd == opcode_rs))
+				goto is_unsafe;
+		}
+		break;
 
 		case 0: // SPECIAL
 		{
@@ -1789,10 +1793,10 @@ bool TrySwapDelaySlot(u32 rs, u32 rt, u32 rd, bool allow_loadstore)
 				case 58: // DSRL
 				case 59: // DSRA
 				case 60: // DSLL32
-				case 62: // DSRL31
-				case 64: // DSRA32
+				case 62: // DSRL32
+				case 63: // DSRA32
 				{
-					if ((rs != 0 && rs == opcode_rd) || (rt != 0 && rt == opcode_rd) || (rd != 0 && (rd == opcode_rs || rd == opcode_rt)))
+					if ((rs != 0 && rs == opcode_rd) || (rt != 0 && rt == opcode_rd) || (rd != 0 && (rd == opcode_rs || rd == opcode_rt || rd == opcode_rd)))
 						goto is_unsafe;
 				}
 				break;
@@ -1848,12 +1852,17 @@ bool TrySwapDelaySlot(u32 rs, u32 rt, u32 rd, bool allow_loadstore)
 				case 6: // CTC1
 				case 16: // S
 				{
-					const u32 funct = (opcode_encoded & 0x3F);
-					if (funct == 50 || funct == 52 || funct == 54) // C.EQ, C.LT, C.LE
-					{
-						// affects flags that we're comparing
+					// If any of the following are passed, it's not a COP branch, so we don't care if the condition flag is changing here.
+					if (rs != 0 || rt != 0 || rd != 0)
+						break;
+
+					// CTC1 is writing to the condition register.
+					if (((opcode_encoded >> 21) & 0x1F) == 6 && opcode_rd == 31)
 						goto is_unsafe;
-					}
+
+					const u32 funct = (opcode_encoded & 0x3F);
+					if (funct == 50 || funct == 52 || funct == 54 || funct == 48) // C.EQ, C.LT, C.LE, C.F update condition flag being used.
+						goto is_unsafe;
 				}
 					[[fallthrough]];
 
@@ -1884,6 +1893,11 @@ bool TrySwapDelaySlot(u32 rs, u32 rt, u32 rd, bool allow_loadstore)
 				}
 				break;
 
+				case 6: // CTC2
+					if (opcode_rd == REG_CMSAR1 || opcode_rd == REG_FBRST) // Can change VU1 running state.
+						goto is_unsafe;
+				break;
+
 				default:
 					break;
 			}
@@ -1897,18 +1911,17 @@ bool TrySwapDelaySlot(u32 rs, u32 rt, u32 rd, bool allow_loadstore)
 			switch (opcode_encoded & 0x3F)
 			{
 				case 8: // MMI0
-				case 9: // MMI1
-				case 10: // MMI2
-				case 40: // MMI3
+				case 9: // MMI2
+				case 40: // MMI1
 				case 41: // MMI3
 				case 52: // PSLLH
 				case 54: // PSRLH
-				case 55: // LSRAH
+				case 55: // PSRAH
 				case 60: // PSLLW
 				case 62: // PSRLW
 				case 63: // PSRAW
 				{
-					if ((rs != 0 && rs == opcode_rd) || (rt != 0 && rt == opcode_rd) || (rd != 0 && rd == opcode_rd))
+					if ((rs != 0 && rs == opcode_rd) || (rt != 0 && rt == opcode_rd) || (rd != 0 && (rd == opcode_rd || rd == opcode_rs || rd == opcode_rt)))
 						goto is_unsafe;
 				}
 				break;
