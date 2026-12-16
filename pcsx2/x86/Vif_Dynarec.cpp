@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "Vif_UnpackSSE.h"
+#include "InterpreterAVX512.h"
 #include "MTVU.h"
 #include "common/Perf.h"
 #include "common/StringUtil.h"
 
+#include <cpuinfo.h>
+#include <cstring>
 #include <inttypes.h>
 
 void dVifReset(int idx)
@@ -422,7 +425,8 @@ static u16 dVifComputeLength(uint cl, uint wl, u8 num, bool isFill)
 	return std::min(length, 0xFFFFu);
 }
 
-_vifT __fi nVifBlock* dVifCompile(nVifBlock& block, bool isFill)
+// Keep the cold compiler and its stack frame out of the common hit path.
+_vifT __noinline nVifBlock* dVifCompile(nVifBlock& block, bool isFill)
 {
 	nVifStruct& v = nVif[idx];
 
@@ -482,6 +486,38 @@ _vifT __fi void dVifUnpack(const u8* data, bool isFill)
 	block.key0 = key0;
 	block.key1 = key1;
 
+	// Keep small transfers on the generated path. For long contiguous uploads
+	// check CL=WL=1 and MODE=0 in the existing key (alignment byte ignored).
+	constexpr u32 vuMemLimit = idx ? 0x4000 : 0x1000;
+	const u32 offset = vif.tag.addr & (vuMemLimit - 16);
+	const u32 count = vifRegs.num;
+	if (count >= 128 && count <= 256 && (key1 & 0xffff00ff) == 0x01010000) [[unlikely]]
+	{
+		// The mask bit is part of format. S/V2-8/16 and V4-8/16/32 have
+		// no alignment-dependent lanes. Leave V3, skips, fills and wraps alone.
+		const u32 format = upkType & 0x1f;
+		if ((format == 1 || format == 2 || format == 5 || format == 6 || (format >= 12 && format <= 14)) &&
+			!isFill && !(vif.tag.addr & 15) && count * 16 <= vuMemLimit - offset && cpuinfo_has_x86_avx2())
+		{
+			u8* const dest = vuRegs[idx].Mem + offset;
+			const uptr src = reinterpret_cast<uptr>(data);
+			const uptr dst = reinterpret_cast<uptr>(dest);
+			// Wider stores must not change the read-after-write order of an aliased transfer.
+			if (src - dst >= count * 16 && dst - src >= count * nVifT[format])
+			{
+				// As in a generated block, do not advance the interpreter cursor.
+				const bool is_unsigned = (upkType & 0x20) != 0;
+				if (format == 12)
+					std::memcpy(dest, data, count * 16);
+				else if (format > 12)
+					InterpreterAVX2::UnpackV4(dest, data, count, format, is_unsigned);
+				else
+					InterpreterAVX2::UnpackSV(dest, data, count, format, is_unsigned, 0, 1);
+				return;
+			}
+		}
+	}
+
 	//DevCon.WriteLn("nVif%d: Recompiled Block!", idx);
 	//DevCon.WriteLn(L"[num=% 3d][upkType=0x%02x][scl=%d][cl=%d][wl=%d][mode=%d][m=%d][mask=%s]",
 	//	block.num, block.upkType, block.scl, block.cl, block.wl, block.mode,
@@ -494,16 +530,10 @@ _vifT __fi void dVifUnpack(const u8* data, bool isFill)
 		b = dVifCompile<idx>(block, isFill);
 
 	{ // Execute the block
-		const VURegs& VU = vuRegs[idx];
-		constexpr uint vuMemLimit = idx ? 0x4000 : 0x1000;
-
-		u8* startmem = VU.Mem + (vif.tag.addr & (vuMemLimit - 0x10));
-		u8* endmem   = VU.Mem + vuMemLimit;
-
-		if ((startmem + b->length) <= endmem) [[likely]]
+		if (b->length <= vuMemLimit - offset) [[likely]]
 		{
 			// No wrapping, you can run the fast dynarec
-			((nVifrecCall)b->startPtr)((uptr)startmem, (uptr)data);
+			((nVifrecCall)b->startPtr)((uptr)(vuRegs[idx].Mem + offset), (uptr)data);
 		}
 		else
 		{

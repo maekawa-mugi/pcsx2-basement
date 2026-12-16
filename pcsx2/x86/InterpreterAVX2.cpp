@@ -235,8 +235,8 @@ namespace InterpreterAVX2
 			_mm_storeu_si128(reinterpret_cast<__m128i*>(output), value);
 		}
 	}
-	// VIF unpack formats S-32/16/8 (0..2), V2-32/16/8 (4..6) and V3-32/16/8 (8..10) for the plain interpreter
-	// path (no mask, no mode, cl == wl), one 16-byte vector at a time without the call/ret into the SSE
+	// VIF unpack formats S-32/16/8 (0..2), V2-32/16/8 (4..6) and V3-32/16/8 (8..10) for contiguous
+	// uploads (no mask, no mode, cl == wl), without per-vector calls into the SSE
 	// unpackers. Mirrors VifUnpackSSE_Base::xUPK_* with IsAligned == true and UnpkLoopIteration = min(cl, 3):
 	//  - S and V2 take every vector straight from the stream. The generic code reaches the same result only
 	//    for wl <= 4 (S) / wl <= 2 (V2) and a cycle starting at cl == 0; the caller guarantees that.
@@ -247,6 +247,36 @@ namespace InterpreterAVX2
 	template <u32 Format, bool Unsigned>
 	AVX2_TARGET static void UnpackSVLoop(u8* output, const u8* input, u32 count, u32 cl, u32 wl)
 	{
+		if constexpr (Format == 1 || Format == 2 || Format == 5 || Format == 6)
+		{
+			// Expand four S or V2 vectors from a single bounded load. The final
+			// dword permutations replicate X or XY into each 128-bit VU vector.
+			constexpr bool pair = Format >= 4;
+			constexpr bool half = (Format & 3) == 1;
+			constexpr u32 stride = (pair ? 2 : 1) * (half ? 2 : 1);
+			const uptr src = reinterpret_cast<uptr>(input);
+			const uptr dst = reinterpret_cast<uptr>(output);
+			if (src - dst >= count * 16 && dst - src >= count * stride)
+			{
+				const __m256i lo = pair ? _mm256_setr_epi32(0, 1, 0, 1, 2, 3, 2, 3) : _mm256_setr_epi32(0, 0, 0, 0, 1, 1, 1, 1);
+				const __m256i hi = pair ? _mm256_setr_epi32(4, 5, 4, 5, 6, 7, 6, 7) : _mm256_setr_epi32(2, 2, 2, 2, 3, 3, 3, 3);
+				while (count >= 4)
+				{
+					__m128i packed = _mm_setzero_si128();
+					std::memcpy(&packed, input, 4 * stride);
+					__m256i values;
+					if constexpr (half)
+						values = Unsigned ? _mm256_cvtepu16_epi32(packed) : _mm256_cvtepi16_epi32(packed);
+					else
+						values = Unsigned ? _mm256_cvtepu8_epi32(packed) : _mm256_cvtepi8_epi32(packed);
+					_mm256_storeu_si256(reinterpret_cast<__m256i*>(output), _mm256_permutevar8x32_epi32(values, lo));
+					_mm256_storeu_si256(reinterpret_cast<__m256i*>(output + 32), _mm256_permutevar8x32_epi32(values, hi));
+					input += 4 * stride;
+					output += 64;
+					count -= 4;
+				}
+			}
+		}
 		const __m128i zero = _mm_setzero_si128();
 		for (u32 i = 0; i < count; i++)
 		{
