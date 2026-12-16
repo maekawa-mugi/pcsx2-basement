@@ -1377,9 +1377,29 @@ void MainWindow::setStatusSpeedText(const QString& text)
 	m_status_speed_widget->setText(text);
 }
 
+// The executable is rewritten every time it is linked, so its modification time is the build time.
+// Unlike __DATE__ or svnrev.h, this can't go stale in incremental builds.
+static QString getBuildTimeSuffix()
+{
+	static const QString suffix = []() {
+		FILESYSTEM_STAT_DATA sd;
+		if (!FileSystem::StatFile(FileSystem::GetProgramPath().c_str(), &sd))
+			return QString();
+
+		// Packagers doing reproducible builds pin mtimes to (nearly) the epoch.
+		// Needs proper testing on macOS and Linux, including AppImage.
+		const QDateTime time = QDateTime::fromSecsSinceEpoch(static_cast<qint64>(sd.ModificationTime));
+		if (time.date().year() < 2000)
+			return QString();
+
+		return QStringLiteral(" [%1]").arg(time.toString(QStringLiteral("yyyy-MM-dd HH:mm")));
+	}();
+	return suffix;
+}
+
 void MainWindow::updateWindowTitle()
 {
-	QString suffix(QtHost::GetAppConfigSuffix());
+	QString suffix(QtHost::GetAppConfigSuffix() + getBuildTimeSuffix());
 	QString main_title(QtHost::GetAppNameAndVersion() + suffix);
 	QString display_title(s_current_title + suffix);
 
