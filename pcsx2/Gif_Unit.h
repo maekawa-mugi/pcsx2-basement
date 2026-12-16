@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #pragma once
+#include <bit>
 #include <deque>
 #include <cstring>
 #if defined(_M_X86) || defined(__x86_64__)
@@ -371,6 +372,99 @@ struct Gif_Path
 		curSize += size;
 	}
 
+	// The GS still receives every word. Only transfer registers and events have
+	// additional effects on the EE; MTVU only handles the event bank. Keep the
+	// handlers' different treatment of bit 7, including their diagnostics.
+	template <bool mtvu_path>
+	__ri bool ProcessAD(u8* word)
+	{
+		if constexpr (mtvu_path)
+		{
+			if ((word[8] & 0x7f) >= GIF_A_D_REG_SIGNAL)
+				Gif_HandlerAD_MTVU(word);
+			return false;
+		}
+		else
+		{
+			return word[8] >= GIF_A_D_REG_BITBLTBUF && !isMTVU() && Gif_HandlerAD(word);
+		}
+	}
+
+	// Batch packed A+D lists and visit only the A+D slots in mixed rows.
+	// This is a transient cursor: a saved partial tag still uses nRegIdx/nLoop.
+	template <bool mtvu_path>
+	__ri bool ScanPackedAD()
+	{
+		const u32 width = gifTag.nRegs;
+		if (!gifTag.nLoop || width - 1u >= 16u || gifTag.nRegIdx >= width || curOffset >= curSize)
+			return false;
+
+		u32 available = (curSize - curOffset) / 16;
+		if (width == 1)
+		{
+			constexpr int first = mtvu_path ? GIF_A_D_REG_SIGNAL : GIF_A_D_REG_BITBLTBUF;
+			const u32 count = std::min(available, gifTag.nLoop);
+			u8* const data = buffer + curOffset;
+			u32 i = 0;
+			bool stalled = false;
+			while (i < count)
+			{
+				u8* const word = data + i * 16;
+				// If the OR is below the first handled address, all four are
+				// drawing-only. After any possible event, try batching again.
+				if (count - i >= 4 && (word[8] | word[24] | word[40] | word[56]) < first)
+				{
+					i += 4;
+					continue;
+				}
+				++i;
+				if (ProcessAD<mtvu_path>(word))
+				{
+					stalled = true;
+					break;
+				}
+			}
+			incTag(curOffset, gsPack.size, i * 16);
+			gifTag.nLoop -= i;
+			return stalled;
+		}
+
+#ifdef ARCH_X86
+		const __m128i regs = _mm_loadu_si128(reinterpret_cast<const __m128i*>(gifTag.regs));
+		const u32 ad_mask = _mm_movemask_epi8(_mm_cmpeq_epi8(regs, _mm_set1_epi8(GIF_REG_A_D)));
+#else
+		u32 ad_mask = 0;
+		for (u32 i = 0; i < width; ++i)
+			ad_mask |= static_cast<u32>(gifTag.regs[i] == GIF_REG_A_D) << i;
+#endif
+		while (gifTag.nLoop && available)
+		{
+			const u32 count = std::min(available, width - gifTag.nRegIdx);
+			u32 slot_mask = (ad_mask >> gifTag.nRegIdx) & ((1u << count) - 1u);
+			for (; slot_mask; slot_mask &= slot_mask - 1)
+			{
+				const u32 slot = std::countr_zero(slot_mask);
+				if (ProcessAD<mtvu_path>(buffer + curOffset + slot * 16))
+				{
+					// A second SIGNAL consumes its own word, not the rest of the row.
+					incTag(curOffset, gsPack.size, (slot + 1) * 16);
+					gifTag.nRegIdx += slot;
+					gifTag.packedStep();
+					return true;
+				}
+			}
+			incTag(curOffset, gsPack.size, count * 16);
+			available -= count;
+			gifTag.nRegIdx += count;
+			if (gifTag.nRegIdx == width)
+			{
+				gifTag.nRegIdx = 0;
+				--gifTag.nLoop;
+			}
+		}
+		return false;
+	}
+
 	// If completed a GS packet (with EOP) then set done to true
 	// MTVU: This function only should be called called on EE thread
 	GS_Packet ExecuteGSPacket(bool& done)
@@ -418,7 +512,7 @@ struct Gif_Path
 
 			if (gifTag.hasAD)
 			{ // Only can be true if GIF_FLG_PACKED
-				bool dblSIGNAL = false;
+				bool dblSIGNAL = ScanPackedAD<false>();
 				while (gifTag.nLoop && !dblSIGNAL)
 				{
 					if (curOffset + 16 > curSize)
@@ -498,6 +592,7 @@ struct Gif_Path
 
 			if (gifTag.hasAD)
 			{ // Only can be true if GIF_FLG_PACKED
+				ScanPackedAD<true>();
 				while (gifTag.nLoop)
 				{
 					if (curOffset + 16 > curSize)
