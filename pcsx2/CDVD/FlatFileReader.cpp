@@ -22,6 +22,9 @@ FlatFileReader::~FlatFileReader()
 
 bool FlatFileReader::Open2(std::string filename, Error* error)
 {
+	if (m_file || m_file_cache)
+		Close();
+
 	m_filename = std::move(filename);
 	if (!(m_file = FileSystem::OpenCFile(m_filename.c_str(), "rb", error)))
 		return false;
@@ -100,11 +103,11 @@ int FlatFileReader::ReadChunk(void* dst, s64 blockID)
 
 void FlatFileReader::Close2()
 {
-	if (!m_file)
-		return;
-
-	std::fclose(m_file);
+	// A successful precache closes the file but keeps its contents alive.
+	if (m_file)
+		std::fclose(m_file);
 	m_file = nullptr;
+	m_file_cache.reset();
 	m_file_size = 0;
 }
 

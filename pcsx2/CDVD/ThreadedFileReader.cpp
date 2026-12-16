@@ -24,8 +24,10 @@ ThreadedFileReader::ThreadedFileReader()
 
 ThreadedFileReader::~ThreadedFileReader()
 {
-	m_quit = true;
-	(void)std::lock_guard<std::mutex>{m_mtx};
+	{
+		std::lock_guard<std::mutex> lock(m_mtx);
+		m_quit = true;
+	}
 	m_condition.notify_one();
 	m_readThread.join();
 	for (auto& buffer : m_buffer)
@@ -341,6 +343,15 @@ void ThreadedFileReader::CancelAndWaitUntilStopped(void)
 
 	while (m_running)
 		m_condition.wait(lock);
+
+	// A queued request may have been cancelled before the worker picked it up.
+	// A subsequent cache hit won't wake the worker to clear its pointer.
+	if (m_requestPtr.load(std::memory_order_relaxed))
+	{
+		m_amtRead = 0;
+		m_requestPtr.store(nullptr, std::memory_order_release);
+		m_condition.notify_all();
+	}
 }
 
 void ThreadedFileReader::BeginRead(void* pBuffer, u32 sector, u32 count)
