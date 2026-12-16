@@ -35,6 +35,16 @@ ThreadedFileReader::~ThreadedFileReader()
 			free(buffer.ptr);
 }
 
+const u8* ThreadedFileReader::GetPrecachedData(u64 offset, u32 size) const
+{
+	// The decoded image already contains the sectors; skip readahead and staging.
+	// Keep larger asynchronous requests on the worker so they remain cancellable.
+	if (offset >= m_decodedPrecache.size() || size > MINIMUM_SIZE || size > m_decodedPrecache.size() - offset)
+		return nullptr;
+
+	return m_decodedPrecache.data() + offset;
+}
+
 size_t ThreadedFileReader::CopyBlocks(void* dst, const void* src, size_t size) const
 {
 	char* cdst = static_cast<char*>(dst);
@@ -293,9 +303,20 @@ bool ThreadedFileReader::Open(std::string filename, Error* error)
 
 int ThreadedFileReader::ReadSync(void* pBuffer, u32 sector, u32 count)
 {
-	u32 blocksize = InternalBlockSize();
-	u64 offset = (u64)sector * (u64)blocksize + m_dataoffset;
-	u32 size = count * blocksize;
+	const u32 blocksize = InternalBlockSize();
+	const u64 bytes = static_cast<u64>(count) * blocksize;
+	if (!bytes || bytes > INT32_MAX)
+		return bytes ? -1 : 0;
+
+	u64 offset = static_cast<u64>(sector) * blocksize + m_dataoffset;
+	u32 size = static_cast<u32>(bytes);
+	if (const u8* src = GetPrecachedData(offset, size))
+	{
+		// A probe must not overwrite a pending asynchronous read's result.
+		FinishRead();
+		return static_cast<int>(CopyBlocks(pBuffer, src, size));
+	}
+
 	{
 		std::lock_guard<std::mutex> l(m_mtx);
 		if (TryCachedRead(pBuffer, offset, size, l))
@@ -356,9 +377,25 @@ void ThreadedFileReader::CancelAndWaitUntilStopped(void)
 
 void ThreadedFileReader::BeginRead(void* pBuffer, u32 sector, u32 count)
 {
-	s32 blocksize = InternalBlockSize();
-	u64 offset = (u64)sector * (u64)blocksize + m_dataoffset;
-	u32 size = count * blocksize;
+	const u32 blocksize = InternalBlockSize();
+	const u64 bytes = static_cast<u64>(count) * blocksize;
+	if (!bytes || bytes > INT32_MAX)
+	{
+		CancelRead();
+		m_amtRead = bytes ? -1 : 0;
+		return;
+	}
+
+	u64 offset = static_cast<u64>(sector) * blocksize + m_dataoffset;
+	u32 size = static_cast<u32>(bytes);
+	if (const u8* src = GetPrecachedData(offset, size))
+	{
+		// A previous large read can still own this destination and m_amtRead.
+		CancelRead();
+		m_amtRead = static_cast<int>(CopyBlocks(pBuffer, src, size));
+		return;
+	}
+
 	{
 		std::lock_guard<std::mutex> l(m_mtx);
 		if (TryCachedRead(pBuffer, offset, size, l))
@@ -397,7 +434,8 @@ void ThreadedFileReader::CancelRead(void)
 		return;
 	m_requestCancelled.store(true, std::memory_order_release);
 	std::unique_lock<std::mutex> lock(m_mtx);
-	while (m_requestPtr.load(std::memory_order_relaxed))
+	// Pair with the worker's release before the caller reuses its destination.
+	while (m_requestPtr.load(std::memory_order_acquire))
 		m_condition.wait(lock);
 }
 

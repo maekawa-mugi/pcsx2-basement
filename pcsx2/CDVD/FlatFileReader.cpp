@@ -57,6 +57,7 @@ bool FlatFileReader::Precache2(ProgressCallback* progress, Error* error)
 
 	std::fclose(m_file);
 	m_file = nullptr;
+	m_decodedPrecache = {m_file_cache.get(), static_cast<size_t>(m_file_size)};
 	return true;
 }
 
@@ -107,6 +108,7 @@ void FlatFileReader::Close2()
 	if (m_file)
 		std::fclose(m_file);
 	m_file = nullptr;
+	m_decodedPrecache = {};
 	m_file_cache.reset();
 	m_file_size = 0;
 }

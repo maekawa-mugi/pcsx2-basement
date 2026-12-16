@@ -5,6 +5,7 @@
 
 #include "common/Pcsx2Defs.h"
 
+#include <span>
 #include <thread>
 #include <mutex>
 #include <atomic>
@@ -23,6 +24,10 @@ protected:
 
 	u32 m_dataoffset = 0;
 	u32 m_blocksize = 2048;
+
+	/// Optional complete image in decoded byte order. The backend owns this
+	/// storage and must clear the view before releasing it in Close2().
+	std::span<const u8> m_decodedPrecache;
 
 	struct Chunk
 	{
@@ -53,7 +58,7 @@ protected:
 	ThreadedFileReader();
 
 private:
-	int m_amtRead;
+	int m_amtRead = 0;
 	/// Pointer to read into
 	/// If null when m_requestSize > 0, indicates a request for readahead only
 	std::atomic<void*> m_requestPtr{nullptr};
@@ -87,6 +92,8 @@ private:
 
 	/// Get the internal block size
 	u32 InternalBlockSize() const { return m_internalBlockSize ? m_internalBlockSize : m_blocksize; }
+	/// Return the source of a complete, bounded, in-memory read, or null.
+	const u8* GetPrecachedData(u64 offset, u32 size) const;
 	/// memcpy from internal to external blocks
 	/// `size` is in internal block bytes
 	/// Returns the number of external block bytes copied

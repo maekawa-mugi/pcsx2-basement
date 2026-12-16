@@ -13,6 +13,7 @@ add_pcsx2_test(core_test
 	ee_wait_loop_tests.cpp
 	patch_tests.cpp
 	softfloat_tests.cpp
+	cdvd_precache_tests.cpp
 	MockMemoryInterface.h
 	StubHost.cpp
 )
