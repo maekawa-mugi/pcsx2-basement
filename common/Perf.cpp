@@ -15,6 +15,7 @@
 
 #ifdef __linux__
 #include <atomic>
+#include <cinttypes>
 #include <cstdlib>
 #include <ctime>
 #include <mutex>

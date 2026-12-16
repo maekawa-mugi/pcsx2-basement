@@ -8,6 +8,7 @@
 
 #if defined(ARCH_X86) && !defined(_MSC_VER)
 #include <cpuid.h>
+#include <x86intrin.h>
 #endif
 
 #include <algorithm>
