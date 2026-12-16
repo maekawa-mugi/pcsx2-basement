@@ -5,8 +5,8 @@
     <name>AboutDialog</name>
     <message>
       <location filename="../AboutDialog.ui" line="14"/>
-      <source>About PCSX2</source>
-      <translation>Par PCSX2</translation>
+      <source>About PCSX2 Basement</source>
+      <translation>Par PCSX2 Basement</translation>
     </message>
     <message>
       <location filename="../AboutDialog.ui" line="66"/>
@@ -3538,8 +3538,8 @@ Not Configured/Buttons configured</extracomment>
     <name>ControllerSettingsWindow</name>
     <message>
       <location filename="../Settings/ControllerSettingsWindow.ui" line="20"/>
-      <source>PCSX2 Controller Settings</source>
-      <translation>PCSX2 kontroliera iestatījumi</translation>
+      <source>PCSX2 Basement Controller Settings</source>
+      <translation>PCSX2 Basement kontroliera iestatījumi</translation>
     </message>
     <message>
       <location filename="../Settings/ControllerSettingsWindow.ui" line="76"/>
@@ -5311,8 +5311,8 @@ Vai vēlaties pārrakstīt?</translation>
     <name>DebuggerWindow</name>
     <message>
       <location filename="../Debugger/DebuggerWindow.ui" line="14"/>
-      <source>PCSX2 Debugger</source>
-      <translation>PCSX2 Atkļūdotājs</translation>
+      <source>PCSX2 Basement Debugger</source>
+      <translation>PCSX2 Basement Atkļūdotājs</translation>
     </message>
     <message>
       <location filename="../Debugger/DebuggerWindow.ui" line="32"/>
@@ -8326,8 +8326,8 @@ Lūdzu pārbaudiet lietotājvārdu un paroli, un mēģiniet vēlreiz.</translati
     </message>
     <message>
       <location filename="../../pcsx2/ImGui/FullscreenUI.cpp" line="4053"/>
-      <source>Exit PCSX2</source>
-      <translation>Iziet no PCSX2</translation>
+      <source>Exit PCSX2 Basement</source>
+      <translation>Iziet no PCSX2 Basement</translation>
     </message>
     <message>
       <location filename="../../pcsx2/ImGui/FullscreenUI.cpp" line="4054"/>
@@ -9032,8 +9032,8 @@ Vai vēlaties ielādēt šo saglabājumu un turpināt?</translation>
     </message>
     <message>
       <location filename="../../pcsx2/ImGui/FullscreenUI.cpp" line="4077"/>
-      <source>About PCSX2</source>
-      <translation>Par PCSX2</translation>
+      <source>About PCSX2 Basement</source>
+      <translation>Par PCSX2 Basement</translation>
     </message>
     <message>
       <location filename="../../pcsx2/ImGui/FullscreenUI.cpp" line="4078"/>
@@ -18904,8 +18904,8 @@ Labais klikšķis, lai noņemtu saistīšanu</translation>
     <name>MainWindow</name>
     <message>
       <location filename="../MainWindow.ui" line="17"/>
-      <source>PCSX2</source>
-      <translation>PCSX2</translation>
+      <source>PCSX2 Basement</source>
+      <translation>PCSX2 Basement</translation>
     </message>
     <message>
       <location filename="../MainWindow.ui" line="39"/>
@@ -19065,8 +19065,8 @@ Labais klikšķis, lai noņemtu saistīšanu</translation>
     </message>
     <message>
       <location filename="../MainWindow.ui" line="578"/>
-      <source>&amp;About PCSX2...</source>
-      <translation>&amp;Par PCSX2...</translation>
+      <source>&amp;About PCSX2 Basement...</source>
+      <translation>&amp;Par PCSX2 Basement...</translation>
     </message>
     <message>
       <location filename="../MainWindow.ui" line="507"/>
@@ -23000,8 +23000,8 @@ Izņem {2} un aizstāj to ar {3}.</translation>
     <name>QtModalProgressCallback</name>
     <message>
       <location filename="../QtProgressCallback.cpp" line="18"/>
-      <source>PCSX2</source>
-      <translation>PCSX2</translation>
+      <source>PCSX2 Basement</source>
+      <translation>PCSX2 Basement</translation>
     </message>
     <message>
       <location filename="../QtProgressCallback.cpp" line="35"/>
@@ -23343,8 +23343,8 @@ Vai vēlaties izveidot šo direktoriju?</translation>
       <location filename="../Settings/SettingsWindow.cpp" line="295"/>
       <location filename="../Settings/SettingsWindow.cpp" line="319"/>
       <location filename="../Settings/SettingsWindow.cpp" line="357"/>
-      <source>PCSX2 Settings</source>
-      <translation>PCSX2 Iestatījumi</translation>
+      <source>PCSX2 Basement Settings</source>
+      <translation>PCSX2 Basement Iestatījumi</translation>
     </message>
     <message>
       <location filename="../Settings/SettingsWindow.ui" line="93"/>
@@ -23608,8 +23608,8 @@ Vai vēlaties turpināt?</translation>
     <name>SetupWizardDialog</name>
     <message>
       <location filename="../SetupWizardDialog.ui" line="14"/>
-      <source>PCSX2 Setup Wizard</source>
-      <translation>PCSX2 Iestatīšanas Vednis</translation>
+      <source>PCSX2 Basement Setup Wizard</source>
+      <translation>PCSX2 Basement Iestatīšanas Vednis</translation>
     </message>
     <message>
       <location filename="../SetupWizardDialog.ui" line="68"/>

@@ -68,12 +68,12 @@ BEGIN
         BLOCK "0c0904b0"
         BEGIN
             VALUE "CompanyName", "PCSX2"
-            VALUE "FileDescription", "PCSX2"
+            VALUE "FileDescription", "PCSX2 Basement"
             VALUE "FileVersion", "2.0"
             VALUE "InternalName", "updater.exe"
             VALUE "LegalCopyright", "Copyright (C) 2022 PCSX2 Dev Team"
             VALUE "OriginalFilename", "updater.exe"
-            VALUE "ProductName", "PCSX2 Update Installer"
+            VALUE "ProductName", "PCSX2 Basement Update Installer"
             VALUE "ProductVersion", "2.0"
         END
     END

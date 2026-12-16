@@ -11,7 +11,7 @@
    </rect>
   </property>
   <property name="windowTitle">
-   <string>PCSX2 Setup Wizard</string>
+   <string>PCSX2 Basement Setup Wizard</string>
   </property>
   <property name="windowIcon">
    <iconset>

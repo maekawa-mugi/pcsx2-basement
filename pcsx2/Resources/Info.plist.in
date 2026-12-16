@@ -61,6 +61,10 @@
 	</array>
 	<key>CFBundleExecutable</key>
 	<string>PCSX2</string>
+	<key>CFBundleName</key>
+	<string>PCSX2 Basement</string>
+	<key>CFBundleDisplayName</key>
+	<string>PCSX2 Basement</string>
 	<key>CFBundleIconFile</key>
 	<string>PCSX2.icns</string>
 	<key>CFBundleIdentifier</key>

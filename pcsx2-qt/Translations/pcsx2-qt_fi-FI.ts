@@ -5,8 +5,8 @@
     <name>AboutDialog</name>
     <message>
       <location filename="../AboutDialog.ui" line="14"/>
-      <source>About PCSX2</source>
-      <translation>Tietoja PCSX2:sta</translation>
+      <source>About PCSX2 Basement</source>
+      <translation>Tietoja PCSX2 Basement:sta</translation>
     </message>
     <message>
       <location filename="../AboutDialog.ui" line="66"/>
@@ -3531,8 +3531,8 @@ Not Configured/Buttons configured</extracomment>
     <name>ControllerSettingsWindow</name>
     <message>
       <location filename="../Settings/ControllerSettingsWindow.ui" line="20"/>
-      <source>PCSX2 Controller Settings</source>
-      <translation>PCSX2-ohjainasetukset</translation>
+      <source>PCSX2 Basement Controller Settings</source>
+      <translation>PCSX2 Basement-ohjainasetukset</translation>
     </message>
     <message>
       <location filename="../Settings/ControllerSettingsWindow.ui" line="76"/>
@@ -5304,8 +5304,8 @@ Haluatko korvata sen?</translation>
     <name>DebuggerWindow</name>
     <message>
       <location filename="../Debugger/DebuggerWindow.ui" line="14"/>
-      <source>PCSX2 Debugger</source>
-      <translation>PCSX2-virheenjäljitin</translation>
+      <source>PCSX2 Basement Debugger</source>
+      <translation>PCSX2 Basement-virheenjäljitin</translation>
     </message>
     <message>
       <location filename="../Debugger/DebuggerWindow.ui" line="32"/>
@@ -8319,8 +8319,8 @@ Tarkista käyttäjätunnuksesi ja salasanasi ja yritä uudelleen.</translation>
     </message>
     <message>
       <location filename="../../pcsx2/ImGui/FullscreenUI.cpp" line="4053"/>
-      <source>Exit PCSX2</source>
-      <translation>Poistu PCSX2:sta</translation>
+      <source>Exit PCSX2 Basement</source>
+      <translation>Poistu PCSX2 Basement:sta</translation>
     </message>
     <message>
       <location filename="../../pcsx2/ImGui/FullscreenUI.cpp" line="4054"/>
@@ -9025,8 +9025,8 @@ Haluatko ladata tämän tilan ja jatkaa?</translation>
     </message>
     <message>
       <location filename="../../pcsx2/ImGui/FullscreenUI.cpp" line="4077"/>
-      <source>About PCSX2</source>
-      <translation>Tietoja PCSX2:sta</translation>
+      <source>About PCSX2 Basement</source>
+      <translation>Tietoja PCSX2 Basement:sta</translation>
     </message>
     <message>
       <location filename="../../pcsx2/ImGui/FullscreenUI.cpp" line="4078"/>
@@ -18897,8 +18897,8 @@ Oikea napsautus: poista määritys</translation>
     <name>MainWindow</name>
     <message>
       <location filename="../MainWindow.ui" line="17"/>
-      <source>PCSX2</source>
-      <translation>PCSX2</translation>
+      <source>PCSX2 Basement</source>
+      <translation>PCSX2 Basement</translation>
     </message>
     <message>
       <location filename="../MainWindow.ui" line="39"/>
@@ -19058,8 +19058,8 @@ Oikea napsautus: poista määritys</translation>
     </message>
     <message>
       <location filename="../MainWindow.ui" line="578"/>
-      <source>&amp;About PCSX2...</source>
-      <translation>&amp;Tietoja PCSX2:sta...</translation>
+      <source>&amp;About PCSX2 Basement...</source>
+      <translation>&amp;Tietoja PCSX2 Basement:sta...</translation>
     </message>
     <message>
       <location filename="../MainWindow.ui" line="507"/>
@@ -22989,8 +22989,8 @@ Ejecting {2} and replacing it with {3}.</source>
     <name>QtModalProgressCallback</name>
     <message>
       <location filename="../QtProgressCallback.cpp" line="18"/>
-      <source>PCSX2</source>
-      <translation>PCSX2</translation>
+      <source>PCSX2 Basement</source>
+      <translation>PCSX2 Basement</translation>
     </message>
     <message>
       <location filename="../QtProgressCallback.cpp" line="35"/>
@@ -23332,8 +23332,8 @@ Haluatko luoda tämän kansion?</translation>
       <location filename="../Settings/SettingsWindow.cpp" line="295"/>
       <location filename="../Settings/SettingsWindow.cpp" line="319"/>
       <location filename="../Settings/SettingsWindow.cpp" line="357"/>
-      <source>PCSX2 Settings</source>
-      <translation>PCSX2-asetukset</translation>
+      <source>PCSX2 Basement Settings</source>
+      <translation>PCSX2 Basement-asetukset</translation>
     </message>
     <message>
       <location filename="../Settings/SettingsWindow.ui" line="93"/>
@@ -23597,8 +23597,8 @@ Haluatko jatkaa?</translation>
     <name>SetupWizardDialog</name>
     <message>
       <location filename="../SetupWizardDialog.ui" line="14"/>
-      <source>PCSX2 Setup Wizard</source>
-      <translation>PCSX2-asennusohjelma</translation>
+      <source>PCSX2 Basement Setup Wizard</source>
+      <translation>PCSX2 Basement-asennusohjelma</translation>
     </message>
     <message>
       <location filename="../SetupWizardDialog.ui" line="68"/>

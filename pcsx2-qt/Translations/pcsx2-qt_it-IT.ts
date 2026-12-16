@@ -5,8 +5,8 @@
     <name>AboutDialog</name>
     <message>
       <location filename="../AboutDialog.ui" line="14"/>
-      <source>About PCSX2</source>
-      <translation>Informazioni su PCSX2</translation>
+      <source>About PCSX2 Basement</source>
+      <translation>Informazioni su PCSX2 Basement</translation>
     </message>
     <message>
       <location filename="../AboutDialog.ui" line="66"/>
@@ -3530,8 +3530,8 @@ Not Configured/Buttons configured</extracomment>
     <name>ControllerSettingsWindow</name>
     <message>
       <location filename="../Settings/ControllerSettingsWindow.ui" line="20"/>
-      <source>PCSX2 Controller Settings</source>
-      <translation>Impostazioni controller PCSX2</translation>
+      <source>PCSX2 Basement Controller Settings</source>
+      <translation>Impostazioni controller PCSX2 Basement</translation>
     </message>
     <message>
       <location filename="../Settings/ControllerSettingsWindow.ui" line="76"/>
@@ -5303,8 +5303,8 @@ Vuoi sovrascriverla?</translation>
     <name>DebuggerWindow</name>
     <message>
       <location filename="../Debugger/DebuggerWindow.ui" line="14"/>
-      <source>PCSX2 Debugger</source>
-      <translation>Debugger PCSX2</translation>
+      <source>PCSX2 Basement Debugger</source>
+      <translation>Debugger PCSX2 Basement</translation>
     </message>
     <message>
       <location filename="../Debugger/DebuggerWindow.ui" line="32"/>
@@ -8318,7 +8318,7 @@ Per favore, verifica il tuo nome utente e la tua password e riprova.</translatio
     </message>
     <message>
       <location filename="../../pcsx2/ImGui/FullscreenUI.cpp" line="4053"/>
-      <source>Exit PCSX2</source>
+      <source>Exit PCSX2 Basement</source>
       <translation>Esci Da Pcsx2</translation>
     </message>
     <message>
@@ -9024,8 +9024,8 @@ Vuoi caricare questo salvataggio e continuare?</translation>
     </message>
     <message>
       <location filename="../../pcsx2/ImGui/FullscreenUI.cpp" line="4077"/>
-      <source>About PCSX2</source>
-      <translation>Informazioni su PCSX2</translation>
+      <source>About PCSX2 Basement</source>
+      <translation>Informazioni su PCSX2 Basement</translation>
     </message>
     <message>
       <location filename="../../pcsx2/ImGui/FullscreenUI.cpp" line="4078"/>
@@ -18892,8 +18892,8 @@ Clic destro per cancellare l'associazione</translation>
     <name>MainWindow</name>
     <message>
       <location filename="../MainWindow.ui" line="17"/>
-      <source>PCSX2</source>
-      <translation>PCSX2</translation>
+      <source>PCSX2 Basement</source>
+      <translation>PCSX2 Basement</translation>
     </message>
     <message>
       <location filename="../MainWindow.ui" line="39"/>
@@ -19053,8 +19053,8 @@ Clic destro per cancellare l'associazione</translation>
     </message>
     <message>
       <location filename="../MainWindow.ui" line="578"/>
-      <source>&amp;About PCSX2...</source>
-      <translation>&amp;Informazioni su PCSX2...</translation>
+      <source>&amp;About PCSX2 Basement...</source>
+      <translation>&amp;Informazioni su PCSX2 Basement...</translation>
     </message>
     <message>
       <location filename="../MainWindow.ui" line="507"/>
@@ -22981,8 +22981,8 @@ Espulsione di {2} e sostituzione con {3}.</translation>
     <name>QtModalProgressCallback</name>
     <message>
       <location filename="../QtProgressCallback.cpp" line="18"/>
-      <source>PCSX2</source>
-      <translation>PCSX2</translation>
+      <source>PCSX2 Basement</source>
+      <translation>PCSX2 Basement</translation>
     </message>
     <message>
       <location filename="../QtProgressCallback.cpp" line="35"/>
@@ -23324,8 +23324,8 @@ Vuoi creare questa cartella?</translation>
       <location filename="../Settings/SettingsWindow.cpp" line="295"/>
       <location filename="../Settings/SettingsWindow.cpp" line="319"/>
       <location filename="../Settings/SettingsWindow.cpp" line="357"/>
-      <source>PCSX2 Settings</source>
-      <translation>Impostazioni PCSX2</translation>
+      <source>PCSX2 Basement Settings</source>
+      <translation>Impostazioni PCSX2 Basement</translation>
     </message>
     <message>
       <location filename="../Settings/SettingsWindow.ui" line="93"/>
@@ -23589,8 +23589,8 @@ Vuoi continuare?</translation>
     <name>SetupWizardDialog</name>
     <message>
       <location filename="../SetupWizardDialog.ui" line="14"/>
-      <source>PCSX2 Setup Wizard</source>
-      <translation>Configurazione guidata di PCSX2</translation>
+      <source>PCSX2 Basement Setup Wizard</source>
+      <translation>Configurazione guidata di PCSX2 Basement</translation>
     </message>
     <message>
       <location filename="../SetupWizardDialog.ui" line="68"/>
