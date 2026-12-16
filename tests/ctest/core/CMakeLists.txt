@@ -4,6 +4,7 @@ add_pcsx2_test(core_test
 	ee_config_tests.cpp
 	gif_packed_tests.cpp
 	gs_texture_interpolation_tests.cpp
+	gs_vertex_conversion_tests.cpp
 	ee_xmm_allocator_tests.cpp
 	ee_physical_memory_tests.cpp
 	ee_synthetic_mmu_tests.cpp
