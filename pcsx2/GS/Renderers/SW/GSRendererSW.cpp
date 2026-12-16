@@ -220,11 +220,9 @@ void GSVertexSW::InitStatic()
 
 MULTI_ISA_UNSHARED_START
 
-template <u32 primclass, u32 tme, u32 fst, u32 q_div>
-void ConvertVertexBuffer(const GSDrawingContext* RESTRICT ctx, GSVertexSW* RESTRICT dst, const GSVertex* RESTRICT src, u32 count)
+template <u32 primclass, u32 tme, u32 fst, u32 q_div, bool paired = false>
+__noinline void ConvertVertexBuffer(const GSDrawingContext* RESTRICT ctx, GSVertexSW* RESTRICT dst, const GSVertex* RESTRICT src, u32 count)
 {
-	// FIXME q_div wasn't added to AVX2 code path.
-
 	GSVector4i off = (GSVector4i)ctx->XYOFFSET;
 	GSVector4 tsize = GSVector4(0x10000 << ctx->TEX0.TW, 0x10000 << ctx->TEX0.TH, 1, 0);
 	GSVector4i z_max = GSVector4i::xffffffff().srl32(GSLocalMemory::m_psm[ctx->ZBUF.PSM].fmt * 8);
@@ -283,6 +281,64 @@ void ConvertVertexBuffer(const GSDrawingContext* RESTRICT ctx, GSVertexSW* RESTR
 					_mm512_setr_epi64(0, 0, 0, 0, 0, 0, 2 * k, 2 * k + 1), ci);
 				_mm512_mask_storeu_epi32(&dst[k], 0xff0f, ptc);
 			}
+		}
+	}
+#elif defined(__AVX2__)
+	// Use a separate specialization so tiny draws need not save the extra
+	// nonvolatile XMM registers on Win64. Sprites share Q and have different Z.
+	if constexpr (!paired && primclass != GS_SPRITE_CLASS)
+	{
+		if (count >= 4)
+			return ConvertVertexBuffer<primclass, tme, fst, q_div, true>(ctx, dst, src, count);
+	}
+	else if constexpr (paired)
+	{
+		const __m256i off2 = _mm256_broadcastsi128_si256(off.m);
+		const GSVector8 tsize2(tsize.m);
+		const __m256i rgba_to_dwords = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+			8, -1, -1, -1, 9, -1, -1, -1, 10, -1, -1, -1, 11, -1, -1, -1));
+
+		for (; i >= 2; i -= 2, src += 2, dst += 2)
+		{
+			// One independent vertex per 128-bit lane.
+			const __m256i stcq_i = _mm256_permute2x128_si256(src[0].mx, src[1].mx, 0x20);
+			const __m256i xyz = _mm256_permute2x128_si256(src[0].mx, src[1].mx, 0x31);
+			const __m256 stcq = _mm256_castsi256_ps(stcq_i);
+			const __m256 c = _mm256_cvtepi32_ps(_mm256_slli_epi32(_mm256_shuffle_epi8(stcq_i, rgba_to_dwords), 7));
+
+			const __m256i fog = _mm256_slli_epi32(xyz, 7);
+			__m256 t;
+			if constexpr (!tme || fst)
+			{
+				__m256i uv = _mm256_setzero_si256();
+				if constexpr (tme)
+					uv = _mm256_slli_epi32(_mm256_unpackhi_epi16(xyz, _mm256_setzero_si256()), 16 - 4);
+				t = _mm256_cvtepi32_ps(_mm256_blend_epi32(uv, fog, 0x88));
+			}
+			else
+			{
+				if constexpr (q_div)
+					t = _mm256_mul_ps(_mm256_div_ps(stcq, _mm256_permute_ps(stcq, _MM_SHUFFLE(3, 3, 3, 3))), tsize2);
+				else
+					t = _mm256_mul_ps(_mm256_permute_ps(stcq, _MM_SHUFFLE(3, 3, 1, 0)), tsize2);
+				t = _mm256_blend_ps(t, _mm256_cvtepi32_ps(fog), 0x88);
+			}
+
+			const __m256i xy = _mm256_sub_epi32(_mm256_unpacklo_epi16(xyz, _mm256_setzero_si256()), off2);
+			const __m256 pos = _mm256_mul_ps(_mm256_cvtepi32_ps(xy), _mm256_set1_ps(1.0f / 16));
+
+			// Convert unsigned Z exactly by placing it in the mantissa of 2^52.
+			// Keep +0 even with MXCSR set to round down.
+			const __m256d biased = _mm256_castsi256_pd(_mm256_unpacklo_epi32(xyz, _mm256_set1_epi32(0x43300000)));
+			const __m256d z = _mm256_andnot_pd(_mm256_set1_pd(-0.0), _mm256_sub_pd(biased, _mm256_set1_pd(0x1p52)));
+			const __m256 p = _mm256_castpd_ps(_mm256_blend_pd(_mm256_castps_pd(pos), z, 0xa));
+
+			dst[0].p = GSVector4(_mm256_castps256_ps128(p));
+			dst[0].t = GSVector4(_mm256_castps256_ps128(t));
+			dst[0].c = GSVector4(_mm256_castps256_ps128(c));
+			dst[1].p = GSVector4(_mm256_extractf128_ps(p, 1));
+			dst[1].t = GSVector4(_mm256_extractf128_ps(t, 1));
+			dst[1].c = GSVector4(_mm256_extractf128_ps(c, 1));
 		}
 	}
 #endif
