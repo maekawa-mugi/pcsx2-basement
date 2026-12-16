@@ -3385,32 +3385,35 @@ static bool recSkipTimeoutLoop(s32 reg, bool is_timeout_loop)
 
 	DevCon.WriteLn("[EE] Skipping timeout loop at 0x%08X -> 0x%08X", s_pCurBlockEx->startpc, s_nEndBlock);
 
-	// basically, if the time it takes the loop to run is shorter than the
-	// time to the next event, then we want to skip ahead to the event, but
-	// update v0 to reflect how long the loop would have run for.
+	// Keep the existing eight-cycle estimate per iteration. Compare distances
+	// rather than absolute end times so the projected loop end cannot wrap.
+	xMOV(r12, ptr64[&cpuRegs.cycle]);
+	xMOV(rcx, ptr64[&cpuRegs.nextEventCycle]);
+	xSUB(rcx, r12);
+	xJBE(DispatcherEvent);
 
-	// if (cycle >= nextEventCycle) { jump to dispatcher, we're running late }
-	// new_cycles = min(v0 * 8, nextEventCycle)
-	// new_v0 = (new_cycles - cycles) / 8
-	// if new_v0 > 0 { jump to dispatcher because loop exited early }
-	// else new_v0 is 0, so exit loop
-
-	xMOV(r12, ptr64[&cpuRegs.cycle]); // ebx = cycle
-	xMOV(rcx, ptr64[&cpuRegs.nextEventCycle]); // ecx = nextEventCycle
-	xCMP(r12, rcx);
-	xJAE((void*)DispatcherEvent); // jump to dispatcher if event immediately
-
-	xMOV(edx, ptr32[&cpuRegs.GPR.r[reg].UL[0]]); // eax = v0
-	xLEA(rax, ptrNative[rdx * 8 + r12]); // edx = v0 * 8 + cycle
+	// ADDIU precedes BNE: an initial zero runs 2^32 iterations, not zero.
+	xMOV(edx, ptr32[&cpuRegs.GPR.r[reg].UL[0]]);
+	xDEC(edx);
+	xINC(rdx);
+	xMOV(rax, rdx);
+	xSHL(rax, 3);
 	xCMP(rcx, rax);
-	xCMOVB(rax, rcx); // eax = new_cycles = min(v8 * 8, nextEventCycle)
-	xMOV(ptr64[&cpuRegs.cycle], rax); // writeback new_cycles
-	xSUB(rax, r12); // new_cycles -= cycle
-	xSHR(rax, 3); // compute new v0 value
-	xSUB(rdx, rax); // v0 -= cycle_diff
-	xMOV(ptr32[&cpuRegs.GPR.r[reg].UL[0]], edx); // write back new value of v0
-	xJNZ((void*)DispatcherEvent); // jump to dispatcher if new v0 is not zero (i.e. an event)
-	xMOV(ptr32[&cpuRegs.pc], s_nEndBlock); // otherwise end of loop
+	xCMOVB(rax, rcx); // elapsed = min(time to event, time to completion)
+	xADD(r12, rax);
+	xMOV(ptr64[&cpuRegs.cycle], r12);
+	xSHR(rax, 3);
+	xJZ(DispatcherEvent); // no complete iteration, leave the entire register alone
+
+	xSUB(rdx, rax);
+	xMOVSX(rdx, edx); // ADDIU sign-extends the word without touching bits 64..127
+	xMOV(ptr64[&cpuRegs.GPR.r[reg].UD[0]], rdx);
+	xJNZ(DispatcherEvent);
+
+	// At exact completion, dispatch the event before any fallthrough instruction.
+	xMOV(ptr32[&cpuRegs.pc], s_nEndBlock);
+	xCMP(r12, ptr64[&cpuRegs.nextEventCycle]);
+	xJAE(DispatcherEvent);
 	recBlocks.Link(HWADDR(s_nEndBlock), xJcc32());
 
 	g_branch = 1;
@@ -4239,7 +4242,7 @@ static void recRecompile(const u32 startpc)
 
 		if (is_timeout_loop)
 		{
-			if ((cpuRegs.code >> 26) == 8 || (cpuRegs.code >> 26) == 9)
+			if ((cpuRegs.code >> 26) == 9) // ADDIU only; ADDI can trap on overflow.
 			{
 				// The timeout shortcut subtracts one per iteration, not any negative step.
 				if (timeout_reg >= 0 || !_Rs_ || _Rs_ != _Rt_ || _Imm_ != -1)
