@@ -347,16 +347,143 @@ static void recDIV_const()
 	recDIVconst(0);
 }
 
+static void emitDivideByZero(bool sign)
+{
+	xMOV(edx, eax);
+	if (sign)
+	{
+		xSAR(eax, 31);
+		xSHL(eax, 1);
+		xNOT(eax); // negative dividend ? 1 : -1
+	}
+	else
+	{
+		xMOV(eax, 0xffffffff);
+	}
+}
+
+// EAX = dividend, ECX = saved dividend. For non-powers of two, 2^k < d < 2^(k+1).
+// Choose the reciprocal while compiling the EE block, not when executing it.
+static void emitReciprocalQuotient(u32 d, bool sign)
+{
+	const u8 k = static_cast<u8>(std::bit_width(d) - 1);
+	const u64 scale = u64{1} << (32 + k - (sign ? 1 : 0));
+	const u32 floor = static_cast<u32>(scale / d);
+	const u32 remainder = static_cast<u32>(scale % d);
+	const bool large_error = d - remainder > (1u << k);
+	if (sign)
+	{
+		// Round up. If |n| * (d - remainder) can exceed scale, use one
+		// more bit. Then remainder < d/2, so ceil(2*scale/d) = 2*floor+1.
+		// This wider multiplier has bit 31 set: compensate signed IMUL.
+		xMOV(edx, large_error ? 2 * floor + 1 : floor + 1);
+		xMUL(edx);
+		if (large_error)
+			xADD(edx, ecx);
+		xSAR(edx, static_cast<u8>(large_error ? k : k - 1));
+		xMOV(eax, ecx);
+		xSHR(eax, 31);
+		xADD(eax, edx); // truncate negative results toward zero
+	}
+	else
+	{
+		// When rounding up would lose precision, round down and multiply
+		// by n+1 instead. Add to the 64-bit product to cover UINT32_MAX.
+		xMOV(edx, large_error ? floor : floor + 1);
+		xUMUL(edx);
+		if (large_error)
+		{
+			xADD(eax, std::bit_cast<s32>(floor));
+			xADC(edx, 0);
+		}
+		xMOV(eax, edx);
+		xSHR(eax, k);
+	}
+}
+
+// Use only the normal divide scratch registers. Keep the existing HI/LO
+// liveness, sign extension and pipeline selection in recWritebackHILO.
+static void emitConstantDivide(u32 divisor, bool sign)
+{
+	const bool negative = sign && (divisor >> 31);
+	const u32 magnitude = negative ? 0u - divisor : divisor;
+	const bool need_hi = EEINST_LIVETEST(XMMGPR_HI);
+	if (magnitude == 0)
+	{
+		emitDivideByZero(sign);
+		return;
+	}
+	if (magnitude == 1)
+	{
+		xXOR(edx, edx);
+	}
+	else if (std::has_single_bit(magnitude))
+	{
+		const u8 shift = static_cast<u8>(std::countr_zero(magnitude));
+		const s32 mask = static_cast<s32>(magnitude - 1);
+		if (sign)
+		{
+			// Bias negative dividends before the shift. The same bias
+			// must be subtracted from the masked-off remainder.
+			xCDQ();
+			xSHR(edx, static_cast<u8>(32 - shift));
+			xADD(eax, edx);
+			if (need_hi)
+			{
+				xMOV(ecx, eax);
+				xAND(ecx, mask);
+				xSUB(ecx, edx);
+				xMOV(edx, ecx);
+			}
+			xSAR(eax, shift);
+		}
+		else
+		{
+			if (need_hi)
+			{
+				xMOV(edx, eax);
+				xAND(edx, mask);
+			}
+			xSHR(eax, shift);
+		}
+	}
+	else if (magnitude > 0x80000000u)
+	{
+		// Unsigned quotient is 0 or 1. CMOV does not disturb the borrow.
+		xMOV(edx, eax);
+		xSUB(edx, std::bit_cast<s32>(magnitude));
+		if (need_hi)
+			xCMOVB(edx, eax);
+		xSBB(eax, eax);
+		xINC(eax);
+	}
+	else
+	{
+		xMOV(ecx, eax);
+		emitReciprocalQuotient(magnitude, sign);
+		if (need_hi)
+		{
+			xMUL(edx, eax, std::bit_cast<s32>(0u - magnitude));
+			xADD(edx, ecx);
+		}
+	}
+	if (negative)
+		xNEG(eax); // includes the EE wraparound for INT_MIN / -1
+}
+
 static void recDIVsuper(EERecompileInfo info, bool sign, bool upper, int process)
 {
+	if (process & PROCESS_CONSTT)
+	{
+		_eeMoveGPRtoR(eax, _Rs_);
+		emitConstantDivide(g_cpuConstRegs[_Rt_].UL[0], sign);
+		recWritebackHILO(info, false, upper);
+		return;
+	}
+
 	const xRegister32 divisor((info & PROCESS_EE_T) ? EEREC_T : ecx.GetId());
 	if (!(info & PROCESS_EE_T))
-	{
-		if (process & PROCESS_CONSTT)
-			xMOV(divisor, g_cpuConstRegs[_Rt_].UL[0]);
-		else
-			xMOV(divisor, ptr[&cpuRegs.GPR.r[_Rt_].UL[0]]);
-	}
+		xMOV(divisor, ptr[&cpuRegs.GPR.r[_Rt_].UL[0]]);
 
 	// can't use edx, it's part of the dividend
 	pxAssert(divisor.GetId() != edx.GetId());
@@ -383,16 +510,7 @@ static void recDIVsuper(EERecompileInfo info, bool sign, bool upper, int process
 
 	xCMP(divisor, 0);
 	u8* cont3 = JNE8(0);
-	//divide by zero
-	xMOV(edx, eax);
-	if (sign) //set EAX to (EAX < 0)?1:-1
-	{
-		xSAR(eax, 31); //(EAX < 0)?-1:0
-		xSHL(eax, 1); //(EAX < 0)?-2:0
-		xNOT(eax); //(EAX < 0)?1:-1
-	}
-	else
-		xMOV(eax, 0xffffffff);
+	emitDivideByZero(sign);
 	u8* end2 = JMP8(0);
 
 	x86SetJ8(cont3);

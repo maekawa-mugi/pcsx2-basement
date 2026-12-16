@@ -3,6 +3,7 @@ add_pcsx2_test(core_test
 	iop_dma_tests.cpp
 	ee_config_tests.cpp
 	gif_packed_tests.cpp
+	ee_constant_division_tests.cpp
 	gs_texture_interpolation_tests.cpp
 	gs_vertex_conversion_tests.cpp
 	ee_xmm_allocator_tests.cpp
