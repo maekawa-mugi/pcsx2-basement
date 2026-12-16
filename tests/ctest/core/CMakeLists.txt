@@ -7,6 +7,7 @@ add_pcsx2_test(core_test
 	ee_physical_memory_tests.cpp
 	ee_synthetic_mmu_tests.cpp
 	ee_tlb_tests.cpp
+	ee_wait_loop_tests.cpp
 	patch_tests.cpp
 	softfloat_tests.cpp
 	MockMemoryInterface.h

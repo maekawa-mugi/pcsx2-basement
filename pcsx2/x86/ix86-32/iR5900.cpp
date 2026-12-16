@@ -4241,8 +4241,8 @@ static void recRecompile(const u32 startpc)
 		{
 			if ((cpuRegs.code >> 26) == 8 || (cpuRegs.code >> 26) == 9)
 			{
-				// addi/addiu
-				if (timeout_reg >= 0 || _Rs_ != _Rt_ || _Imm_ >= 0)
+				// The timeout shortcut subtracts one per iteration, not any negative step.
+				if (timeout_reg >= 0 || !_Rs_ || _Rs_ != _Rt_ || _Imm_ != -1)
 					is_timeout_loop = false;
 				else
 					timeout_reg = _Rs_;
@@ -4378,21 +4378,14 @@ StartRecomp:
 	}
 
 	s_nBlockFF = false;
-	if (s_join_pc)
+	if (!s_join_pc && s_branchTo == startpc && EmuConfig.Speedhacks.WaitLoop &&
+		!EmuConfig.Cpu.EnableExperimentalEETLB && !(EmuConfig.EnablePatches && Patch::HasDynamicPatches()))
 	{
-		is_timeout_loop = false;
-	}
-	else if (s_branchTo == startpc)
-	{
-		s_nBlockFF = true;
-
 		EEWaitLoop wait_loop;
+		s_nBlockFF = true;
 		for (i = startpc; i < s_nEndBlock; i += 4)
 		{
-			if (i == s_nEndBlock - 8)
-				continue;
-			cpuRegs.code = recFetchInstruction(i);
-			if (!wait_loop.Step(cpuRegs.code))
+			if (!wait_loop.Step(recFetchInstruction(i), i == s_nEndBlock - 8))
 			{
 				s_nBlockFF = false;
 				break;
