@@ -124,6 +124,8 @@ GraphicsSettingsWidget::GraphicsSettingsWidget(SettingsWindow* settings_dialog, 
 	SettingWidgetBinder::BindWidgetToBoolSetting(sif, m_display.PCRTCOffsets, "EmuCore/GS", "pcrtc_offsets", false);
 	SettingWidgetBinder::BindWidgetToBoolSetting(sif, m_display.PCRTCOverscan, "EmuCore/GS", "pcrtc_overscan", false);
 	SettingWidgetBinder::BindWidgetToBoolSetting(sif, m_display.PCRTCAntiBlur, "EmuCore/GS", "pcrtc_antiblur", true);
+	SettingWidgetBinder::BindWidgetToBoolSetting(sif, m_display.HDTVOutput, "EmuCore/GS", "HDTVOutput", true);
+	SettingWidgetBinder::BindWidgetToBoolSetting(sif, m_display.HDTVOutputELFOnly, "EmuCore/GS", "HDTVOutputELFOnly", true);
 	SettingWidgetBinder::BindWidgetToBoolSetting(sif, m_display.disableInterlaceOffset, "EmuCore/GS", "disable_interlace_offset", false);
 	SettingWidgetBinder::BindWidgetToIntSetting(
 		sif, m_capture.screenshotSize, "EmuCore/GS", "ScreenshotSize", static_cast<int>(GSScreenshotSize::WindowResolution));
@@ -521,6 +523,14 @@ GraphicsSettingsWidget::GraphicsSettingsWidget(SettingsWindow* settings_dialog, 
 
 		dialog()->registerWidgetHelp(m_display.PCRTCOverscan, tr("Show Overscan"), tr("Unchecked"),
 			tr("Enables the option to show the overscan area on games which draw more than the safe area of the screen."));
+
+		dialog()->registerWidgetHelp(m_display.HDTVOutput, tr("HDTV Output (720p/1080i)"), tr("Checked"),
+			tr("Shows, records and screenshots 720p and 1080i modes as 16:9 at their own resolution, and uses the console's "
+			   "start line for 1080i. Not supported by paraLLEl-GS."));
+
+		dialog()->registerWidgetHelp(m_display.HDTVOutputELFOnly, tr("16:9 Only When Booting an ELF"), tr("Checked"),
+			tr("Limits the 16:9 display, recording and screenshots of HDTV Output to ELF files, leaving games unchanged. "
+			   "The 1080i start line is not affected by this option."));
 
 		dialog()->registerWidgetHelp(
 			m_display.fmvAspectRatio, tr("FMV Aspect Ratio Override"), tr("Off (Default)"),

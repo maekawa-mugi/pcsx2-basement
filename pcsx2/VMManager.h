@@ -316,6 +316,9 @@ namespace VMManager
 		/// Disables fast boot if it was requested, and found to be incompatible.
 		void DisableFastBoot();
 
+		/// Returns true if the VM was booted from an ELF file (or has an ELF override). Safe to call from any thread.
+		bool IsBootedFromELFFile();
+
 		/// Returns true if the current ELF has started executing.
 		bool HasBootedELF();
 

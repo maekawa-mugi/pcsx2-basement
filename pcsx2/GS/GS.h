@@ -102,6 +102,8 @@ std::optional<float> GSGetHostRefreshRate();
 std::vector<GSAdapterInfo> GSGetAdapterInfo(GSRendererType renderer);
 u32 GSGetMaxUpscaleMultiplier(u32 max_texture_size);
 GSVideoMode GSgetDisplayMode();
+/// Returns true if the video mode should be shown, captured and saved as a 16:9 HDTV picture.
+bool GSIsHDTVOutput(GSVideoMode mode);
 void GSgetInternalResolution(int* width, int* height);
 float GSGetDisplayAspectRatio();
 void GSgetStats(SmallStringBase& info);

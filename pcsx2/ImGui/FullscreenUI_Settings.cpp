@@ -3209,6 +3209,12 @@ void FullscreenUI::DrawGraphicsDisplaySettings(SettingsInterface* bsi)
 	DrawToggleSetting(bsi, FSUI_ICONSTR(ICON_FA_MAXIMIZE, "Show Overscan"),
 		FSUI_CSTR("Enables the option to show the overscan area on games which draw more than the safe area of the screen."), "EmuCore/GS",
 		"pcrtc_overscan", false);
+	DrawToggleSetting(bsi, FSUI_ICONSTR(ICON_FA_TV, "HDTV Output (720p/1080i)"),
+		FSUI_CSTR("Shows, records and screenshots 720p and 1080i modes as 16:9 at their own resolution, and uses the console's start line for 1080i."),
+		"EmuCore/GS", "HDTVOutput", true);
+	DrawToggleSetting(bsi, FSUI_ICONSTR(ICON_FA_FILE, "16:9 Only When Booting an ELF"),
+		FSUI_CSTR("Limits the 16:9 display, recording and screenshots of HDTV Output to ELF files, leaving games unchanged."),
+		"EmuCore/GS", "HDTVOutputELFOnly", true);
 	DrawToggleSetting(bsi, FSUI_ICONSTR(ICON_FA_GLASSES, "Anti-Blur"),
 		FSUI_CSTR("Enables internal Anti-Blur hacks. Less accurate than PS2 rendering but will make a lot of games look less blurry."),
 		"EmuCore/GS", "pcrtc_antiblur", true);

@@ -727,6 +727,7 @@ Pcsx2Config::GSOptions::GSOptions()
 	PCRTCOffsets = false;
 	PCRTCOverscan = false;
 	HDTVOutput = true; // RIPPCSX2
+	HDTVOutputELFOnly = true;
 	IntegerScaling = false;
 	LinearPresent = GSPostBilinearMode::BilinearSmooth;
 	UseDebugDevice = false;
@@ -1110,6 +1111,7 @@ void Pcsx2Config::GSOptions::LoadSave(SettingsWrapper& wrap)
 	SettingsWrapBitBool(EnableVideoCaptureParameters);
 	SettingsWrapBitBool(VideoCaptureAutoResolution);
 	SettingsWrapBitBool(HDTVOutput); // RIPPCSX2
+	SettingsWrapBitBool(HDTVOutputELFOnly);
 	SettingsWrapBitBool(EnableAudioCapture);
 	SettingsWrapBitBool(EnableAudioCaptureParameters);
 

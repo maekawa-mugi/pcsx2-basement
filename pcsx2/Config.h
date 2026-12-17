@@ -882,7 +882,8 @@ struct Pcsx2Config
 					EnableAudioCaptureParameters : 1,
 					OrganizeSnapshotsByGame : 1,
 					OrganizeVideoCaptureByGame : 1,
-					HDTVOutput : 1; // RIPPCSX2: HDTV modes shown, captured and saved as an HDTV shows them (16:9, their own raster)
+					HDTVOutput : 1, // RIPPCSX2: HDTV modes shown, captured and saved as an HDTV shows them (16:9, their own raster)
+					HDTVOutputELFOnly : 1; // Limits the 16:9 part of HDTVOutput to VMs booted from an ELF file.
 			};
 		};
 

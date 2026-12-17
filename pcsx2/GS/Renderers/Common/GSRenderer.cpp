@@ -297,9 +297,12 @@ float GSRenderer::GetModXYOffset()
 // 1920 (DISPLAY.MAGH). With HDTVOutput on, the window, video capture and screenshots show an HDTV mode that way,
 // instead of as a 4:3 picture or the raw buffer's shape. Standard definition is untouched. Needs proper testing
 // beyond RIPPS2 and OPL.
-static bool IsHDTVOutput(GSVideoMode mode)
+bool GSIsHDTVOutput(GSVideoMode mode)
 {
-	return GSConfig.HDTVOutput && (mode == GSVideoMode::HDTV_720P || mode == GSVideoMode::HDTV_1080I);
+	if (!GSConfig.HDTVOutput || (mode != GSVideoMode::HDTV_720P && mode != GSVideoMode::HDTV_1080I))
+		return false;
+
+	return !GSConfig.HDTVOutputELFOnly || VMManager::Internal::IsBootedFromELFFile();
 }
 
 static GSVector2i GetHDTVRaster(GSVideoMode mode)
@@ -311,7 +314,7 @@ float GetCurrentAspectRatioFloat(bool is_progressive);
 
 static float GetAspectRatioFloatForMode(GSVideoMode mode)
 {
-	if (IsHDTVOutput(mode))
+	if (GSIsHDTVOutput(mode))
 		return 16.0f / 9.0f;
 
 	return GetCurrentAspectRatioFloat(mode == GSVideoMode::SDTV_480P);
@@ -349,7 +352,7 @@ static GSVector4 CalculateDrawDstRect(s32 window_width, s32 window_height, const
 	const bool is_progressive = (mode == GSVideoMode::SDTV_480P);
 
 	float targetAr = clientAr;
-	if (IsHDTVOutput(mode) && EmuConfig.CurrentAspectRatio != AspectRatioType::Stretch)
+	if (GSIsHDTVOutput(mode) && EmuConfig.CurrentAspectRatio != AspectRatioType::Stretch)
 	{
 		targetAr = 16.0f / 9.0f; // RIPPCSX2: an HDTV mode, whatever the standard-definition setting says
 	}
@@ -744,7 +747,7 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 		// RIPPCSX2: an HDTV mode's screenshot is its own raster (1280 x 720, 1920 x 1080), as the TV receives it;
 		// the uncorrected setting still saves the raw buffer
 		const GSVideoMode shot_mode = GetVideoMode();
-		const bool hdtv_shot = aspect_correct && IsHDTVOutput(shot_mode);
+		const bool hdtv_shot = aspect_correct && GSIsHDTVOutput(shot_mode);
 		const GSVector2i hdtv_raster = GetHDTVRaster(shot_mode);
 
 		if (g_gs_device->GetCurrent() && SaveSnapshotToMemory(
@@ -818,7 +821,7 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 	if (GSCapture::IsCapturingVideo() && GSConfig.HDTVOutput)
 	{
 		const GSVideoMode mode = GetVideoMode();
-		if (mode != m_capture_mode && (IsHDTVOutput(mode) || IsHDTVOutput(m_capture_mode)))
+		if (mode != m_capture_mode && (GSIsHDTVOutput(mode) || GSIsHDTVOutput(m_capture_mode)))
 		{
 			if (++m_capture_mode_frames >= 30)
 			{
@@ -1071,7 +1074,7 @@ bool GSRenderer::BeginCapture(std::string filename, const GSVector2i& size)
 	// RIPPCSX2: an HDTV mode records at its own raster, every frame stretched across it as the GS stretches its lines.
 	// Automatic resolution scales the raster by the upscale multiplier (to at most 3840 x 2160); a fixed size that
 	// is already 16:9 is kept, any other fixed size gives way to the raster.
-	if (size.x == 0 && size.y == 0 && IsHDTVOutput(mode))
+	if (size.x == 0 && size.y == 0 && GSIsHDTVOutput(mode))
 	{
 		const GSVector2i raster = GetHDTVRaster(mode);
 		const bool fixed_wide = !GSConfig.VideoCaptureAutoResolution && GSConfig.VideoCaptureWidth > 0 &&

@@ -190,6 +190,8 @@ static std::string s_elf_path;
 static std::pair<u32, u32> s_elf_text_range;
 static bool s_elf_executed = false;
 static std::string s_elf_override;
+// Copy of !s_elf_override.empty() which the GS thread can read.
+static std::atomic_bool s_booted_from_elf_file{false};
 static std::string s_game_settings_override;
 static std::string s_input_profile_name;
 static u32 s_frame_advance_count = 0;
@@ -1004,8 +1006,7 @@ void VMManager::RequestDisplaySize(float scale /*= 0.0f*/)
 
 	// RIPPCSX2: an HDTV mode's window is 16:9 (1x of RIPPS2's 640 x 720 720p is 1280 x 720), as GSRenderer draws it
 	const GSVideoMode display_mode = GSgetDisplayMode();
-	if (GSConfig.HDTVOutput && GSConfig.AspectRatio != AspectRatioType::Stretch &&
-		(display_mode == GSVideoMode::HDTV_720P || display_mode == GSVideoMode::HDTV_1080I))
+	if (GSIsHDTVOutput(display_mode) && GSConfig.AspectRatio != AspectRatioType::Stretch)
 		x_scale = (16.0f / 9.0f) / (static_cast<float>(iwidth) / static_cast<float>(iheight));
 
 	float width = static_cast<float>(iwidth) * x_scale;
@@ -1102,6 +1103,9 @@ bool VMManager::UpdateGameSettingsLayer()
 
 void VMManager::UpdateDiscDetails(bool booting)
 {
+	s_booted_from_elf_file.store(
+		!GSDumpReplayer::IsReplayingDump() && !s_elf_override.empty(), std::memory_order_relaxed);
+
 	std::string memcardFilters;
 	{
 		// Only need to protect writes with the mutex.
@@ -2981,6 +2985,11 @@ void VMManager::Internal::DisableFastBoot()
 	// Stop fast forwarding boot if enabled.
 	if (EmuConfig.EnableFastBootFastForward && !s_elf_executed)
 		UpdateTargetSpeed();
+}
+
+bool VMManager::Internal::IsBootedFromELFFile()
+{
+	return s_booted_from_elf_file.load(std::memory_order_relaxed);
 }
 
 bool VMManager::Internal::HasBootedELF()
