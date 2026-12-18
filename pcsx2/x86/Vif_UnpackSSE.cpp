@@ -263,26 +263,27 @@ void VifUnpackSSE_Base::xUPK_V4_8() const
 	xPMOVXX8(destReg);
 }
 
+// V4-5: pixel = 1:5:5:5 (ABGR). Broadcast the 16-bit pixel, isolate each field with a mask, then
+// multiply each lane so its field lands at bits [8..15] and shift right by 8. The result is
+// (R5<<3, G5<<3, B5<<3, A<<7), identical to the former 14-instruction shift/merge sequence.
+// Needs proper testing (compare against the C interpreter on random 16-bit input).
+alignas(16) static const u32 s_vifV45Const[2][4] = {
+	{0x001f, 0x03e0, 0x7c00, 0x8000},       // field masks
+	{1u << 11, 1u << 6, 1u << 1, 1u << 0}, // multipliers
+};
+
 void VifUnpackSSE_Base::xUPK_V4_5() const
 {
 	if (IsInputMasked())
 		return;
 
-	xMOV16      (workReg, ptr32[srcIndirect]);
-	xPSHUF.D    (workReg, workReg, _v0);
-	xPSLL.D     (workReg, 3);           // ABG|R5.000
-	xMOVAPS     (destReg, workReg);     // x|x|x|R
-	xPSRL.D     (workReg, 8);           // ABG
-	xPSLL.D     (workReg, 3);           // AB|G5.000
-	mVUmergeRegs(destReg, workReg, 0x4);// x|x|G|R
-	xPSRL.D     (workReg, 8);           // AB
-	xPSLL.D     (workReg, 3);           // A|B5.000
-	mVUmergeRegs(destReg, workReg, 0x2);// x|B|G|R
-	xPSRL.D     (workReg, 8);           // A
-	xPSLL.D     (workReg, 7);           // A.0000000
-	mVUmergeRegs(destReg, workReg, 0x1);// A|B|G|R
-	xPSLL.D     (destReg, 24); // can optimize to
-	xPSRL.D     (destReg, 24); // single AND...
+	// r8 is volatile and unused by both the Simple and Dynarec generators.
+	xMOV16      (destReg, ptr32[srcIndirect]);
+	xPSHUF.D    (destReg, destReg, _v0);
+	xLoadFarAddr(r8, const_cast<u32*>(&s_vifV45Const[0][0]));
+	xPAND       (destReg, ptr128[r8]);
+	xPMUL.LD    (destReg, destReg, ptr128[r8 + 16]);
+	xPSRL.D     (destReg, 8);
 }
 
 void VifUnpackSSE_Base::xUnpack(int upknum) const
