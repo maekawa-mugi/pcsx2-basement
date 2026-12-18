@@ -263,7 +263,15 @@ void VifUnpackSSE_Dynarec::CompileRoutine()
 	VIF_LOG("Compiling new block, unpack number %x, mode %x, masking %x, vNum %x", upkNum, doMode, doMask, vNum);
 
 	pxAssume(vCL == 0);
-	xLoadFarAddr(vifPtr, &MTVU_VifX);
+	// vifPtr is only read by SetMasks() (row/col loads) and writeBackRow(); skip the lea otherwise.
+	// Needs proper testing with masked and MODE 1/2/3 unpacks.
+	{
+		const u32 pm0 = vB.mask;
+		const u32 pm3 = ((pm0 & 0xaaaaaaaa) >> 1) & ~pm0;
+		const u32 pm2 = (pm0 & 0x55555555) & (~pm0 >> 1);
+		if ((doMask && (pm2 || pm3)) || doMode)
+			xLoadFarAddr(vifPtr, &MTVU_VifX);
+	}
 
 	// Need a zero register for V2_32/V3 unpacks.
 	const bool needXmmZero = (upkNum >= 8 && upkNum <= 10) || upkNum == 4;
