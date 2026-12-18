@@ -136,6 +136,8 @@ void VU_Thread::Close()
 void VU_Thread::Reset()
 {
 	vuCycleIdx = 0;
+	m_kick_pending = false;
+	m_kicked_in_batch = false;
 	m_ato_write_pos = 0;
 	m_write_pos = 0;
 	m_ato_read_pos = 0;
@@ -451,7 +453,16 @@ void VU_Thread::Get_MTVUChanges()
 
 void VU_Thread::KickStart()
 {
+	m_kick_pending = false;
+	m_kicked_in_batch = true;
 	semaEvent.NotifyOfWork();
+}
+
+void VU_Thread::EndVifBatch()
+{
+	if (m_kick_pending)
+		KickStart();
+	m_kicked_in_batch = false;
 }
 
 bool VU_Thread::IsDone()
@@ -462,6 +473,8 @@ bool VU_Thread::IsDone()
 void VU_Thread::WaitVU()
 {
 	MTVU_LOG("MTVU - WaitVU!");
+	if (m_kick_pending) // the worker may be asleep with deferred unpacks in the ring
+		KickStart();
 	semaEvent.WaitForEmpty(MTVU_MONITOR_WAIT_NS);
 }
 
@@ -502,7 +515,11 @@ void VU_Thread::VifUnpack(vifStruct& _vif, VIFregisters& _vifRegs, const u8* dat
 	Write(size);
 	Write(data, size);
 	CommitWritePos();
-	KickStart();
+	static const bool s_batch_kicks = !std::getenv("PCSX2_NO_KICK_BATCH"); // A/B switch
+	if (m_kicked_in_batch && s_batch_kicks)
+		m_kick_pending = true;
+	else
+		KickStart();
 }
 
 void VU_Thread::WriteMicroMem(u32 vu_micro_addr, const void* data, u32 size)

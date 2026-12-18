@@ -26,6 +26,11 @@ class VU_Thread final {
 	alignas(__cachelinesize) int  m_read_pos; // temporary read pos (local to the VU thread)
 	// Each of these is written by a different thread at a high rate: keep them on separate cache lines.
 	alignas(__cachelinesize) int  m_write_pos; // temporary write pos (local to the EE thread)
+	// EE-thread only. Within one vifTransferLoop only the first unpack kicks the VU thread; later ones just
+	// mark a kick as owed, paid by EndVifBatch() or by anything that waits on / kicks the VU thread.
+	// Needs proper testing (lost wakeups would show up as a hang in WaitVU).
+	bool m_kick_pending = false;
+	bool m_kicked_in_batch = false;
 	alignas(__cachelinesize) Threading::WorkSema semaEvent;
 	alignas(__cachelinesize) std::atomic_bool m_shutdown_flag{false};
 
@@ -73,6 +78,9 @@ public:
 
 	// Get MTVU to start processing its packets if it isn't already
 	void KickStart();
+
+	// Ends a run of VIF1 unpacks: sends the kick that VifUnpack deferred, if any.
+	void EndVifBatch();
 
 	// Used for assertions...
 	bool IsDone();

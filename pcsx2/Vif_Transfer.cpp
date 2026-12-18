@@ -4,6 +4,7 @@
 #include "Common.h"
 #include "Vif_Dma.h"
 #include "Vif_Dynarec.h"
+#include "MTVU.h"
 
 //------------------------------------------------------------------
 // VifCode Transfer Interpreter (Vif0/Vif1)
@@ -52,6 +53,12 @@ _vifT void vifTransferLoop(u32* &data) {
 			if (!current_STR)
 				DevCon.Warning("Warning! VIF%d stalled during FIFO transfer!", idx);
 		}
+	}
+
+	if constexpr (idx == 1)
+	{
+		if (THREAD_VU1)
+			vu1Thread.EndVifBatch();
 	}
 }
 
