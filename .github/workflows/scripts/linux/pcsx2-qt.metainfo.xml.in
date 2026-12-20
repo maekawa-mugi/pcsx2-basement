@@ -5,7 +5,7 @@
   <launchable type="desktop-id">net.pcsx2.PCSX2.desktop</launchable>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0+</project_license>
-  <name>PCSX2</name>
+  <name>PCSX2 Basement</name>
   <developer id="net.pcsx2">
     <name>PCSX2 Team</name>
   </developer>

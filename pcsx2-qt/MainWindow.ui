@@ -14,7 +14,7 @@
    <bool>true</bool>
   </property>
   <property name="windowTitle">
-   <string>PCSX2</string>
+   <string>PCSX2 Basement</string>
   </property>
   <property name="windowIcon">
    <iconset>
@@ -580,7 +580,7 @@
      <normaloff>:/icons/AppIcon64.png</normaloff>:/icons/AppIcon64.png</iconset>
    </property>
    <property name="text">
-    <string>&amp;About PCSX2...</string>
+    <string>&amp;About PCSX2 Basement...</string>
    </property>
   </action>
   <action name="actionToolbarChangeDisc">

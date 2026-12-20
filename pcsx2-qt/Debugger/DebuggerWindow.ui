@@ -11,7 +11,7 @@
    </rect>
   </property>
   <property name="windowTitle">
-   <string>PCSX2 Debugger</string>
+   <string>PCSX2 Basement Debugger</string>
   </property>
   <property name="windowIcon">
    <iconset>
