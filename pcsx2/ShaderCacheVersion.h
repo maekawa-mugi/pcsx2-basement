@@ -3,4 +3,4 @@
 
 /// Version number for GS and other shaders. Increment whenever any of the contents of the
 /// shaders change, to invalidate the cache.
-static constexpr u32 SHADER_CACHE_VERSION = 127;
+static constexpr u32 SHADER_CACHE_VERSION = 128; // upstream 126 + local 127 both changed shaders
