@@ -23,5 +23,5 @@ GSTexture* GSRendererNull::GetOutput(int i, float& scale, int& y_offset)
 
 bool GSRendererNull::IsCoverageAlphaSupported()
 {
-	return false;
+	return IsCoverageAlpha();
 }

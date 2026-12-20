@@ -235,12 +235,8 @@ __ri void VU_Thread::WaitOnSize(s32 size, bool before_wrap)
 		// A reader still at 0 hasn't started this lap; once the writer wraps to 0 it would look caught up.
 		if (readPos <= m_write_pos && (readPos != 0 || !before_wrap))
 			break; // MTVU is reading in back of write_pos
-		// FIXME greg: there is a bug somewhere in the queue pointer
-		// management. It creates a deadlock/corruption in SotC intro (before
-		// the first menu). I added a 4KB safety net which seem to avoid to
-		// trigger the bug.
-		// Note: a wait lock instead of a yield also helps to avoid the bug.
-		if (readPos > m_write_pos + size + _4kb)
+
+		if (readPos > m_write_pos + size)
 			break; // Enough free front space
 		{          // Let MTVU run to free up buffer space
 			KickStart();
