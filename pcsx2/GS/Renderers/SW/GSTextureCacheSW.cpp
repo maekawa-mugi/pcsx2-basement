@@ -81,6 +81,7 @@ void GSTextureCacheSW::InvalidatePages(const GSOffset::PageLooper& pages, u32 ps
 				}
 
 				t->m_complete = false;
+				t->m_stale = true;
 			}
 		}
 	});
@@ -132,6 +133,7 @@ GSTextureCacheSW::Texture::Texture(u32 tw0, const GIFRegTEX0& TEX0, const GIFReg
 	, m_tw(tw0)
 	, m_age(0)
 	, m_complete(false)
+	, m_stale(false)
 	, m_p2t(nullptr)
 {
 	if (m_tw == 0)
@@ -197,7 +199,41 @@ void GSTextureCacheSW::Texture::Reset(u32 tw0, const GIFRegTEX0& TEX0, const GIF
 	}
 }
 
-bool GSTextureCacheSW::Texture::Update(const GSVector4i& rect)
+bool GSTextureCacheSW::Texture::NeedsUpdate(const GSVector4i& rect) const
+{
+	if (m_complete)
+		return false;
+	if (!m_buff)
+		return true;
+
+	const GSVector4i r = rect.ralign<Align_Outside>(GSLocalMemory::m_psm[m_TEX0.PSM].bs);
+	const int bottom = r.bottom >> m_offset.blockShiftY();
+	const int right = r.right >> m_offset.blockShiftX();
+
+	for (GSOffset::BNHelper bn = m_offset.bnMulti(r.left, r.top); bn.blkY() < bottom; bn.nextBlockY())
+	{
+		for (; bn.blkX() < right; bn.nextBlockX())
+		{
+			const u32 i = m_repeating ? ((bn.blkY() << 7) + bn.blkX()) : bn.value();
+			if ((m_valid[i >> 5] & (1u << (i & 31))) == 0)
+				return true;
+		}
+	}
+
+	return false;
+}
+
+void GSTextureCacheSW::Texture::RunCopies(const std::vector<BlockCopy>& copies)
+{
+	GSLocalMemory& mem = g_gs_renderer->m_mem;
+	for (const BlockCopy& c : copies)
+	{
+		const GSLocalMemory::psm_t& psm = GSLocalMemory::m_psm[c.t->m_TEX0.PSM];
+		psm.rtxbP(mem, c.block, c.dst, (1 << c.t->m_tw) << (psm.pal == 0 ? 2 : 0), c.t->m_TEXA);
+	}
+}
+
+bool GSTextureCacheSW::Texture::Update(const GSVector4i& rect, std::vector<BlockCopy>* deferred)
 {
 	if (m_complete)
 	{
@@ -274,7 +310,10 @@ bool GSTextureCacheSW::Texture::Update(const GSVector4i& rect)
 				{
 					m_valid[row] |= col;
 
-					rtxbP(mem, block, &dst[bn.blkX() << shift], pitch, m_TEXA);
+					if (deferred)
+						deferred->push_back({this, &dst[bn.blkX() << shift], block});
+					else
+						rtxbP(mem, block, &dst[bn.blkX() << shift], pitch, m_TEXA);
 
 					blocks++;
 				}
@@ -296,7 +335,10 @@ bool GSTextureCacheSW::Texture::Update(const GSVector4i& rect)
 				{
 					m_valid[row] |= col;
 
-					rtxbP(mem, block, &dst[bn.blkX() << shift], pitch, m_TEXA);
+					if (deferred)
+						deferred->push_back({this, &dst[bn.blkX() << shift], block});
+					else
+						rtxbP(mem, block, &dst[bn.blkX() << shift], pitch, m_TEXA);
 
 					blocks++;
 				}

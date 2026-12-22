@@ -1573,6 +1573,27 @@ void GSRasterizerList::OnWorkerShutdown(int i)
 {
 }
 
+void GSRasterizerList::WaitForBarrier(GSRasterizerData& data)
+{
+	// The last worker to arrive does the work which needed all earlier draws to be finished, then releases the others.
+	s32 value = data.barrier_waiting.fetch_sub(1, std::memory_order_acq_rel) - 1;
+	if (value == 0)
+	{
+		data.OnBarrier();
+		data.barrier_waiting.store(-1, std::memory_order_release);
+		return;
+	}
+
+	u32 waited = 0;
+	while ((value = data.barrier_waiting.load(std::memory_order_acquire)) >= 0)
+	{
+		if (waited < SPIN_TIME_NS)
+			waited += ShortSpinOn(data.barrier_waiting, value, SPIN_TIME_NS - waited);
+		else
+			std::this_thread::yield();
+	}
+}
+
 void GSRasterizerList::Queue(const GSRingHeap::SharedPtr<GSRasterizerData>& data)
 {
 	GSVector4i r = data->bbox.rintersect(data->scissor);
@@ -1585,6 +1606,14 @@ void GSRasterizerList::Queue(const GSRingHeap::SharedPtr<GSRasterizerData>& data
 	}
 
 	pxAssert(r.top >= 0 && r.top <= 2048 && r.bottom >= 0 && r.bottom <= 2048);
+
+	if (data->barrier)
+	{
+		data->barrier_waiting.store(static_cast<s32>(m_workers.size()), std::memory_order_relaxed);
+		for (const auto& worker : m_workers)
+			worker->Push(data);
+		return;
+	}
 
 	int top = r.top >> m_thread_height;
 	int bottom = std::min<int>((r.bottom + (1 << m_thread_height) - 1) >> m_thread_height, top + (int)m_workers.size());
@@ -1656,7 +1685,12 @@ std::unique_ptr<IRasterizer> GSRasterizerList::Create(int threads)
 		auto& r = *rl->m_r[i];
 		rl->m_workers.push_back(std::unique_ptr<GSWorker>(new GSWorker(
 			[i, affinity]() { GSRasterizerList::OnWorkerStartup(i, affinity); },
-			[&r](GSRingHeap::SharedPtr<GSRasterizerData>& item) { r.Draw(*item.get()); },
+			[&r](GSRingHeap::SharedPtr<GSRasterizerData>& item) {
+				GSRasterizerData& data = *item.get();
+				if (data.barrier) [[unlikely]]
+					WaitForBarrier(data);
+				r.Draw(data);
+			},
 			[i]() { GSRasterizerList::OnWorkerShutdown(i); })));
 	}
 

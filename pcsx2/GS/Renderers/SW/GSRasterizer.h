@@ -10,6 +10,7 @@
 #include "GS/GSJobQueue.h"
 #include "GS/GSRingHeap.h"
 #include "GS/MultiISA.h"
+#include <atomic>
 
 MULTI_ISA_UNSHARED_START
 
@@ -31,6 +32,11 @@ public:
 	u64 frame;
 	u64 start;
 	int counter;
+
+	// Set when every worker has to arrive before any of them may start this draw.
+	bool barrier = false;
+	std::atomic<s32> barrier_waiting{0};
+	virtual void OnBarrier() {}
 	u8 scanmsk_value;
 
 	GSScanlineGlobalData global;
@@ -183,6 +189,7 @@ protected:
 
 	static void OnWorkerStartup(int i, u64 affinity);
 	static void OnWorkerShutdown(int i);
+	static void WaitForBarrier(GSRasterizerData& data);
 
 public:
 	~GSRasterizerList() override;

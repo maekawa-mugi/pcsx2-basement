@@ -27,7 +27,7 @@ GSRenderer* CURRENT_ISA::makeGSRendererSW(int threads)
 static constexpr GSVector4 s_pos_scale = GSVector4::cxpr(1.0f / 16, 1.0f / 16, 1.0f, 128.0f);
 
 GSRendererSW::GSRendererSW(int threads)
-	: GSRenderer(), m_fzb(NULL)
+	: GSRenderer()
 {
 	m_nativeres = true; // ignore ini, sw is always native
 
@@ -37,7 +37,6 @@ GSRendererSW::GSRendererSW(int threads)
 	m_output = (u8*)_aligned_malloc(1024 * 1024 * sizeof(u32), VECTOR_ALIGNMENT);
 
 	std::fill(std::begin(m_fzb_pages), std::end(m_fzb_pages), 0);
-	std::fill(std::begin(m_tex_pages), std::end(m_tex_pages), 0);
 }
 
 GSRendererSW::~GSRendererSW()
@@ -541,19 +540,9 @@ void GSRendererSW::Draw()
 		zb_pages = &_zb_pages;
 	}
 
-	// check if there is an overlap between this and previous targets
+	// check if this overlaps targets or textures which queued draws still use
 
-	if (CheckTargetPages(fb_pages, zb_pages, r))
-	{
-		sd->m_syncpoint = SharedData::SyncTarget;
-	}
-
-	// check if the texture is not part of a target currently in use
-
-	if (CheckSourcePages(sd))
-	{
-		sd->m_syncpoint = SharedData::SyncSource;
-	}
+	CheckConflicts(sd, fb_pages, zb_pages);
 
 	// addref source and target pages
 
@@ -649,19 +638,9 @@ void GSRendererSW::Queue(GSRingHeap::SharedPtr<GSRasterizerData>& item)
 {
 	SharedData* sd = (SharedData*)item.get();
 
-	if (sd->m_syncpoint == SharedData::SyncSource)
-	{
-		Sync(4);
-	}
-
 	// update previously invalidated parts
 
 	sd->UpdateSource();
-
-	if (sd->m_syncpoint == SharedData::SyncTarget)
-	{
-		Sync(5);
-	}
 
 	if constexpr (LOG)
 	{
@@ -743,22 +722,15 @@ void GSRendererSW::InvalidateVideoMem(const GIFRegBITBLTBUF& BITBLTBUF, const GS
 	GSOffset off = m_mem.GetOffset(BITBLTBUF.DBP, BITBLTBUF.DBW, BITBLTBUF.DPSM);
 	GSOffset::PageLooper pages = off.pageLooperForRect(r);
 
-	// check if the changing pages either used as a texture or a target
+	// Queued draws may still render to these pages, or have yet to copy a texture out of them.
+	// Textures which were already copied don't matter, invalidating them below is enough.
 
-	if (!m_rl->IsSynced())
-	{
-		pages.loopPagesWithBreak([this](u32 page)
-		{
-			if (m_fzb_pages[page] | m_tex_pages[page])
-			{
-				Sync(6);
-				return false;
-			}
-			return true;
-		});
-	}
+	pages.loopPages([this](u32 page) {
+		WaitForTargetPage(page);
+		WaitForCount(m_copy_pages[page]);
+	});
 
-	m_tc->InvalidatePages(pages, off.psm()); // if texture update runs on a thread and Sync(5) happens then this must come later
+	m_tc->InvalidatePages(pages, off.psm()); // must come after the waits above
 }
 
 void GSRendererSW::InvalidateLocalMem(const GIFRegBITBLTBUF& BITBLTBUF, const GSVector4i& r, bool clut)
@@ -769,281 +741,110 @@ void GSRendererSW::InvalidateLocalMem(const GIFRegBITBLTBUF& BITBLTBUF, const GS
 		fflush(s_fp);
 	}
 
-	if (!m_rl->IsSynced())
-	{
-		GSOffset off = m_mem.GetOffset(BITBLTBUF.SBP, BITBLTBUF.SBW, BITBLTBUF.SPSM);
-		GSOffset::PageLooper pages = off.pageLooperForRect(r);
+	const GSOffset off = m_mem.GetOffset(BITBLTBUF.SBP, BITBLTBUF.SBW, BITBLTBUF.SPSM);
+	off.pageLooperForRect(r).loopPages([this](u32 page) { WaitForTargetPage(page); });
+}
 
-		pages.loopPagesWithBreak([this](u32 page)
+void GSRendererSW::UsePages(const GSOffset::PageLooper& pages)
+{
+	pages.loopPages([this](u32 page) { m_fzb_pages[page].fetch_add(1, std::memory_order_relaxed); });
+}
+
+void GSRendererSW::ReleasePages(const GSOffset::PageLooper& pages)
+{
+	pages.loopPages([this](u32 page) { m_fzb_pages[page].fetch_sub(1, std::memory_order_release); });
+}
+
+void GSRendererSW::WaitForCount(const std::atomic<s32>& count)
+{
+	u32 waited = 0;
+	for (s32 value; (value = count.load(std::memory_order_acquire)) != 0;)
+	{
+		if (waited >= SPIN_TIME_NS)
 		{
-			if (m_fzb_pages[page])
+			// Sleep until everything is finished, which includes whatever this waits for.
+			Sync(8);
+			return;
+		}
+		waited += ShortSpinOn(count, value, SPIN_TIME_NS - waited);
+	}
+}
+
+void GSRendererSW::WaitForTargetPage(u32 page)
+{
+	WaitForCount(m_fzb_pages[page]);
+}
+
+// Finds out whether this draw needs a barrier in front of it, must be called before it takes its own references.
+// Needs proper testing in games which alias the frame, depth and texture pages in unusual ways.
+void GSRendererSW::CheckConflicts(SharedData* sd, const GSOffset::PageLooper* fb_pages, const GSOffset::PageLooper* zb_pages)
+{
+	for (size_t i = 0; sd->m_tex[i].t; i++)
+	{
+		GSTextureCacheSW::Texture* t = sd->m_tex[i].t;
+
+		if (!t->NeedsUpdate(sd->m_tex[i].r))
+			continue;
+
+		// Queued draws sample the copy, blocks they can see must not be replaced under them.
+		if (t->m_stale && t->m_in_flight.load(std::memory_order_acquire) != 0)
+			sd->m_defer_source = true;
+		else
+			t->m_stale = false;
+
+		// The targets it overlaps have to be finished before the texture is copied out of local memory.
+		if (!sd->m_defer_source)
+		{
+			t->m_offset.pageLooperForRect(sd->m_tex[i].r).loopPagesWithBreak([this, sd](u32 page) {
+				sd->m_defer_source = (m_fzb_pages[page].load(std::memory_order_acquire) != 0);
+				return !sd->m_defer_source;
+			});
+		}
+	}
+
+	// Let the workers make the copy once they get there, rather than stopping this thread for it.
+	if (sd->m_defer_source)
+	{
+		if (GSConfig.SaveTexture && GSConfig.ShouldDump(s_n, g_perfmon.GetFrame()))
+		{
+			Sync(4);
+			sd->m_defer_source = false;
+		}
+		sd->barrier = sd->m_defer_source;
+	}
+
+	// Every scanline belongs to one worker, which runs its draws in order. Targets with the same address, width and
+	// swizzle have each pixel on the same scanline, so only pages which are shared with another layout need a wait.
+	const auto layout = [](u32 bp, u32 bw, u32 psm) { return (bp << 16) | (bw << 8) | (psm & ~1u) | 1u; };
+	const u32 fb_layout = layout(m_context->FRAME.Block() >> 5, m_context->FRAME.FBW, m_context->FRAME.PSM);
+	const u32 zb_layout = layout(m_context->ZBUF.Block() >> 5, m_context->FRAME.FBW, m_context->ZBUF.PSM);
+	u32 fb_mask[16];
+	if (fb_pages && zb_pages)
+		std::memset(fb_mask, 0, sizeof(fb_mask));
+
+	if (fb_pages)
+	{
+		fb_pages->loopPages([&](u32 page) {
+			if (m_fzb_page_layout[page] != fb_layout)
 			{
-				Sync(7);
-				return false;
+				sd->barrier |= (m_fzb_pages[page].load(std::memory_order_acquire) != 0);
+				m_fzb_page_layout[page] = fb_layout;
 			}
-			return true;
+			if (zb_pages)
+				fb_mask[page >> 5] |= 1u << (page & 31);
 		});
 	}
-}
-
-void GSRendererSW::UsePages(const GSOffset::PageLooper& pages, const int type)
-{
-	pages.loopPages([this, type](u32 page)
+	if (zb_pages)
 	{
-		switch (type)
-		{
-			case 0:
-				pxAssert((m_fzb_pages[page] & 0xFFFF) < USHRT_MAX);
-				m_fzb_pages[page] += 1;
-				break;
-			case 1:
-				pxAssert((m_fzb_pages[page] >> 16) < USHRT_MAX);
-				m_fzb_pages[page] += 0x10000;
-				break;
-			case 2:
-				pxAssert(m_tex_pages[page] < USHRT_MAX);
-				m_tex_pages[page] += 1;
-				break;
-			default:
-				break;
-		}
-	});
-}
-
-void GSRendererSW::ReleasePages(const GSOffset::PageLooper& pages, const int type)
-{
-	pages.loopPages([this, type](u32 page)
-	{
-		switch (type)
-		{
-			case 0:
-				pxAssert((m_fzb_pages[page] & 0xFFFF) > 0);
-				m_fzb_pages[page] -= 1;
-				break;
-			case 1:
-				pxAssert((m_fzb_pages[page] >> 16) > 0);
-				m_fzb_pages[page] -= 0x10000;
-				break;
-			case 2:
-				pxAssert(m_tex_pages[page] > 0);
-				m_tex_pages[page] -= 1;
-				break;
-			default:
-				break;
-		}
-	});
-}
-
-bool GSRendererSW::CheckTargetPages(const GSOffset::PageLooper* fb_pages, const GSOffset::PageLooper* zb_pages, const GSVector4i& r)
-{
-	const bool synced = m_rl->IsSynced();
-
-	const bool fb = (fb_pages != nullptr);
-	const bool zb = (zb_pages != nullptr);
-
-	GSOffset::PageLooper _fb_pages, _zb_pages;
-	const auto requirePages = [this, &fb_pages, &zb_pages, &r, &_fb_pages, &_zb_pages]
-	{
-		if (!fb_pages)
-		{
-			_fb_pages = m_context->offset.fb.pageLooperForRect(r);
-			fb_pages = &_fb_pages;
-		}
-		if (!zb_pages)
-		{
-			_zb_pages = m_context->offset.zb.pageLooperForRect(r);
-			zb_pages = &_zb_pages;
-		}
-	};
-
-	bool res = false;
-
-	if (m_fzb != m_context->offset.fzb4)
-	{
-		// targets changed, check everything
-
-		m_fzb = m_context->offset.fzb4;
-		m_fzb_bbox = r;
-
-		memset(m_fzb_cur_pages, 0, sizeof(m_fzb_cur_pages));
-
-		u32 used = 0;
-
-		requirePages();
-
-		fb_pages->loopPages([this, &used](u32 i)
-		{
-			const u32 row = i >> 5;
-			const u32 col = 1 << (i & 31);
-
-			m_fzb_cur_pages[row] |= col;
-
-			used |= m_fzb_pages[i];
-			used |= m_tex_pages[i];
+		zb_pages->loopPages([&](u32 page) {
+			if (m_fzb_page_layout[page] != zb_layout)
+			{
+				sd->barrier |= (m_fzb_pages[page].load(std::memory_order_acquire) != 0);
+				// 0 matches nothing: this draw uses the page in both layouts.
+				m_fzb_page_layout[page] = (fb_pages && (fb_mask[page >> 5] & (1u << (page & 31)))) ? 0 : zb_layout;
+			}
 		});
-
-		zb_pages->loopPages([this, &used](u32 i)
-		{
-			const u32 row = i >> 5;
-			const u32 col = 1 << (i & 31);
-
-			m_fzb_cur_pages[row] |= col;
-
-			used |= m_fzb_pages[i];
-			used |= m_tex_pages[i];
-		});
-
-		if (!synced)
-		{
-			if (used)
-			{
-				if constexpr (LOG)
-				{
-					fprintf(s_fp, "syncpoint 0\n");
-					fflush(s_fp);
-				}
-
-				res = true;
-			}
-
-			//if(LOG) {fprintf(s_fp, "no syncpoint *\n"); fflush(s_fp);}
-		}
 	}
-	else
-	{
-		// same target, only check new areas and cross-rendering between frame and z-buffer
-
-		const GSVector4i bbox = m_fzb_bbox.runion(r);
-
-		const bool check = !m_fzb_bbox.eq(bbox);
-
-		m_fzb_bbox = bbox;
-
-		if (check)
-		{
-			// drawing area is larger than previous time, check new parts only to avoid false positives (m_fzb_cur_pages guards)
-
-			requirePages();
-
-			u32 used = 0;
-
-			fb_pages->loopPages([this, &used](u32 i)
-			{
-				u32 row = i >> 5;
-				u32 col = 1 << (i & 31);
-
-				if ((m_fzb_cur_pages[row] & col) == 0)
-				{
-					m_fzb_cur_pages[row] |= col;
-
-					used |= m_fzb_pages[i];
-				}
-			});
-
-			zb_pages->loopPages([this, &used](u32 i)
-			{
-				u32 row = i >> 5;
-				u32 col = 1 << (i & 31);
-
-				if ((m_fzb_cur_pages[row] & col) == 0)
-				{
-					m_fzb_cur_pages[row] |= col;
-
-					used |= m_fzb_pages[i];
-				}
-			});
-
-			if (!synced)
-			{
-				if (used)
-				{
-					if constexpr (LOG)
-					{
-						fprintf(s_fp, "syncpoint 1\n");
-						fflush(s_fp);
-					}
-
-					res = true;
-				}
-			}
-		}
-
-		if (!synced)
-		{
-			// chross-check frame and z-buffer pages, they cannot overlap with eachother and with previous batches in queue,
-			// have to be careful when the two buffers are mutually enabled/disabled and alternating (Bully FBP/ZBP = 0x2300)
-
-			if (fb && !res)
-			{
-				fb_pages->loopPagesWithBreak([this, &res](u32 page)
-				{
-					if (m_fzb_pages[page] & 0xffff0000)
-					{
-						if constexpr (LOG)
-						{
-							fprintf(s_fp, "syncpoint 2\n");
-							fflush(s_fp);
-						}
-
-						res = true;
-						return false;
-					}
-
-					return true;
-				});
-			}
-
-			if (zb && !res)
-			{
-				zb_pages->loopPagesWithBreak([this, &res](u32 page)
-				{
-					if (m_fzb_pages[page] & 0x0000ffff)
-					{
-						if constexpr (LOG)
-						{
-							fprintf(s_fp, "syncpoint 3\n");
-							fflush(s_fp);
-						}
-
-						res = true;
-						return false;
-					}
-
-					return true;
-				});
-			}
-		}
-	}
-
-	return res;
-}
-
-bool GSRendererSW::CheckSourcePages(SharedData* sd)
-{
-	if (!m_rl->IsSynced())
-	{
-		for (size_t i = 0; sd->m_tex[i].t != NULL; i++)
-		{
-			GSOffset::PageLooper pages = sd->m_tex[i].t->m_offset.pageLooperForRect(sd->m_tex[i].r);
-
-			bool ret = false;
-			pages.loopPagesWithBreak([this, &ret](u32 pages)
-			{
-				// TODO: 8H 4HL 4HH texture at the same place as the render target (24 bit, or 32-bit where the alpha channel is masked, Valkyrie Profile 2)
-
-				if (m_fzb_pages[pages]) // currently being drawn to? => sync
-				{
-					ret = true;
-					return false;
-				}
-				return true;
-			});
-			if (ret)
-				return true;
-		}
-	}
-
-	return false;
 }
 
 bool GSRendererSW::GetScanlineGlobalData(SharedData* data)
@@ -1560,7 +1361,6 @@ GSRendererSW::SharedData::SharedData()
 	: m_fpsm(0)
 	, m_zpsm(0)
 	, m_using_pages(false)
-	, m_syncpoint(SyncNone)
 {
 	m_tex[0].t = NULL;
 
@@ -1602,17 +1402,17 @@ void GSRendererSW::SharedData::UsePages(const GSOffset::PageLooper* fb_pages, in
 
 		if (global.sel.fb)
 		{
-			GSRendererSW::GetInstance()->UsePages(*fb_pages, 0);
+			GSRendererSW::GetInstance()->UsePages(*fb_pages);
 		}
 
 		if (global.sel.zb)
 		{
-			GSRendererSW::GetInstance()->UsePages(*zb_pages, 1);
+			GSRendererSW::GetInstance()->UsePages(*zb_pages);
 		}
 
 		for (size_t i = 0; m_tex[i].t != NULL; i++)
 		{
-			GSRendererSW::GetInstance()->UsePages(m_tex[i].t->m_pages, 2);
+			m_tex[i].t->m_in_flight.fetch_add(1, std::memory_order_relaxed);
 		}
 	}
 
@@ -1636,17 +1436,17 @@ void GSRendererSW::SharedData::ReleasePages()
 
 		if (global.sel.fb)
 		{
-			GSRendererSW::GetInstance()->ReleasePages(m_fb_pages, 0);
+			GSRendererSW::GetInstance()->ReleasePages(m_fb_pages);
 		}
 
 		if (global.sel.zb)
 		{
-			GSRendererSW::GetInstance()->ReleasePages(m_zb_pages, 1);
+			GSRendererSW::GetInstance()->ReleasePages(m_zb_pages);
 		}
 
 		for (size_t i = 0; m_tex[i].t != NULL; i++)
 		{
-			GSRendererSW::GetInstance()->ReleasePages(m_tex[i].t->m_pages, 2);
+			m_tex[i].t->m_in_flight.fetch_sub(1, std::memory_order_release);
 		}
 	}
 
@@ -1663,11 +1463,18 @@ void GSRendererSW::SharedData::SetSource(GSTextureCacheSW::Texture* t, const GSV
 	m_tex[level + 1].t = nullptr;
 }
 
+void GSRendererSW::SharedData::OnBarrier()
+{
+	GSTextureCacheSW::Texture::RunCopies(m_copies);
+	for (const auto& copy : m_copies)
+		GSRendererSW::GetInstance()->m_copy_pages[copy.block >> 5].fetch_sub(1, std::memory_order_release);
+}
+
 void GSRendererSW::SharedData::UpdateSource()
 {
 	for (size_t i = 0; m_tex[i].t; i++)
 	{
-		if (m_tex[i].t->Update(m_tex[i].r))
+		if (m_tex[i].t->Update(m_tex[i].r, m_defer_source ? &m_copies : nullptr))
 		{
 			global.tex[i] = m_tex[i].t->m_buff;
 		}
@@ -1678,6 +1485,9 @@ void GSRendererSW::SharedData::UpdateSource()
 			global.sel.tfx = TFX_NONE;
 		}
 	}
+
+	for (const auto& copy : m_copies)
+		GSRendererSW::GetInstance()->m_copy_pages[copy.block >> 5].fetch_add(1, std::memory_order_relaxed);
 
 	if (GSConfig.SaveTexture && GSConfig.ShouldDump(s_n, g_perfmon.GetFrame()))
 	{

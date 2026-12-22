@@ -5,7 +5,9 @@
 
 #include "GS/Renderers/Common/GSRenderer.h"
 #include "GS/Renderers/Common/GSFastList.h"
+#include <atomic>
 #include <unordered_set>
+#include <vector>
 
 class GSTextureCacheSW
 {
@@ -22,6 +24,8 @@ public:
 		u32 m_age;
 		bool m_complete;
 		bool m_repeating;
+		bool m_stale; // blocks which queued draws may still sample were invalidated, see Update()
+		std::atomic<s32> m_in_flight{0}; // number of references held by queued draws
 		std::vector<GSVector2i>* m_p2t;
 		u32 m_valid[GS_MAX_PAGES];
 		std::array<u16, GS_MAX_PAGES> m_erase_it;
@@ -36,7 +40,17 @@ public:
 
 		void Reset(u32 tw0, const GIFRegTEX0& TEX0, const GIFRegTEXA& TEXA);
 
-		bool Update(const GSVector4i& r);
+		struct BlockCopy
+		{
+			Texture* t;
+			u8* dst;
+			u32 block;
+		};
+
+		bool NeedsUpdate(const GSVector4i& r) const;
+		/// Adds the copies to the list instead of doing them when one is given.
+		bool Update(const GSVector4i& r, std::vector<BlockCopy>* deferred = nullptr);
+		static void RunCopies(const std::vector<BlockCopy>& copies);
 		bool Save(const std::string& fn) const;
 	};
 

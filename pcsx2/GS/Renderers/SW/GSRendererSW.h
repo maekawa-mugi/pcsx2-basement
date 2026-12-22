@@ -28,12 +28,8 @@ public:
 		int m_zpsm;
 		bool m_using_pages;
 		TextureLevel m_tex[7 + 1]; // NULL terminated
-		enum
-		{
-			SyncNone,
-			SyncSource,
-			SyncTarget
-		} m_syncpoint;
+		bool m_defer_source = false;
+		std::vector<GSTextureCacheSW::Texture::BlockCopy> m_copies; // done by the workers in OnBarrier()
 
 	public:
 		SharedData();
@@ -44,6 +40,7 @@ public:
 
 		void SetSource(GSTextureCacheSW::Texture* t, const GSVector4i& r, int level);
 		void UpdateSource();
+		void OnBarrier() override;
 	};
 
 protected:
@@ -52,11 +49,9 @@ protected:
 	GSRingHeap m_vertex_heap;
 	std::array<GSTexture*, 3> m_texture = {};
 	u8* m_output;
-	GSPixelOffset4* m_fzb;
-	GSVector4i m_fzb_bbox;
-	u32 m_fzb_cur_pages[16];
-	std::atomic<u32> m_fzb_pages[512]; // u16 frame/zbuf pages interleaved
-	std::atomic<u16> m_tex_pages[512];
+	std::atomic<s32> m_fzb_pages[512]; // number of times queued draws use each page as a target
+	std::atomic<s32> m_copy_pages[512] = {}; // number of blocks OnBarrier() has yet to copy out of each page
+	u32 m_fzb_page_layout[512] = {}; // layout of the pending target uses of each page, only valid while m_fzb_pages is nonzero
 	GIFRegDIMX m_last_dimx = {};
 	GSVector4i m_dimx[8] = {};
 
@@ -71,11 +66,12 @@ protected:
 	void InvalidateVideoMem(const GIFRegBITBLTBUF& BITBLTBUF, const GSVector4i& r) override;
 	void InvalidateLocalMem(const GIFRegBITBLTBUF& BITBLTBUF, const GSVector4i& r, bool clut = false) override;
 
-	void UsePages(const GSOffset::PageLooper& pages, const int type);
-	void ReleasePages(const GSOffset::PageLooper& pages, const int type);
+	void UsePages(const GSOffset::PageLooper& pages);
+	void ReleasePages(const GSOffset::PageLooper& pages);
 
-	bool CheckTargetPages(const GSOffset::PageLooper* fb_pages, const GSOffset::PageLooper* zb_pages, const GSVector4i& r);
-	bool CheckSourcePages(SharedData* sd);
+	void WaitForCount(const std::atomic<s32>& count);
+	void WaitForTargetPage(u32 page);
+	void CheckConflicts(SharedData* sd, const GSOffset::PageLooper* fb_pages, const GSOffset::PageLooper* zb_pages);
 
 	bool GetScanlineGlobalData(SharedData* data);
 
