@@ -138,6 +138,7 @@ s32 SPU2Savestate::ThawIt(DataBlock& spud)
 #undef FIX_POINTER
 
 		OutPos = spud.OutPos;
+		InputReadPos = OutPos;
 		InputPos = spud.InputPos;
 		Cycles = spud.Cycles;
 		lClocks = spud.lClocks;

@@ -44,14 +44,7 @@ bool V_ADSR::Calculate(int voiceidx)
 
 	auto& p = CachedPhases.at(Phase);
 
-	// maybe not correct for the "infinite" settings
-	u32 counter_inc = 0x8000 >> std::max(0, p.Shift - 11);
-
-	if (p.Exp && !p.Decr && Value > 0x6000)
-		counter_inc >>= 2;
-
-	counter_inc = std::max<u32>(1, counter_inc);
-	Counter += counter_inc;
+	Counter += GetCounterIncrement();
 
 	if (Counter >= 0x8000)
 	{

@@ -63,12 +63,19 @@ struct StereoOut32
 	}
 };
 
-extern void (*spu2Mix)();
+extern void (*spu2Mix)(const StereoOut32* input);
 extern s16* GetMemPtr(u32 addr);
 extern s16 spu2M_Read(u32 addr);
 extern void spu2M_Write(u32 addr, s16 value);
 extern void spu2M_Write(u32 addr, u16 value);
-MULTI_ISA_DEF(void spu2Mix();)
+MULTI_ISA_DEF(void spu2Mix(const StereoOut32* input);)
+// Most samples spu2MixBatch() takes at once.
+static constexpr uint SPU2_MAX_MIX_BATCH = 64;
+// Same result as calling spu2Mix() for every sample, including Cycles. Only valid if CanMixBatch() was true at the start
+// of the samples, and nothing touched SPU2 state since.
+extern bool CanMixBatch();
+extern void (*spu2MixBatch)(const StereoOut32 (*input)[2], uint count);
+MULTI_ISA_DEF(void spu2MixBatch(const StereoOut32 (*input)[2], uint count);)
 extern void spu2Output(StereoOut32 out);
 
 static __forceinline s16 SignExtend16(u16 v)
@@ -231,6 +238,21 @@ struct V_ADSR
 public:
 	void UpdateCache();
 	bool Calculate(int voiceidx);
+
+	// What Counter advances by for every sample at the current phase and level.
+	__forceinline u32 GetCounterIncrement() const
+	{
+		const CachedADSR& p = CachedPhases[Phase];
+
+		// maybe not correct for the "infinite" settings
+		u32 counter_inc = 0x8000 >> std::max(0, p.Shift - 11);
+
+		if (p.Exp && !p.Decr && Value > 0x6000)
+			counter_inc >>= 2;
+
+		return std::max<u32>(1, counter_inc);
+	}
+
 	void Attack();
 	void Release();
 };
@@ -511,7 +533,7 @@ struct V_Core
 
 	StereoOut32 DoReverb(StereoOut32 Input);
 
-	StereoOut32 ReadInput();
+	StereoOut32 ReadInput(u16 ReadIndex);
 	StereoOut32 ReadInput_HiFi();
 
 	// --------------------------------------------------------------------------
@@ -576,6 +598,8 @@ extern u16 OutPos;
 extern u16 InputPos;
 // SPU Mixing Cycles ("Ticks mixed" counter)
 extern u32 Cycles;
+// Position the sound data input is read from. Same as OutPos, except while there are samples queued for mixing.
+extern u16 InputReadPos;
 
 extern s16 spu2regs[0x010000 / sizeof(s16)];
 extern s16 _spu2mem[0x200000 / sizeof(s16)];

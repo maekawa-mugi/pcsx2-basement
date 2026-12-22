@@ -228,6 +228,7 @@ bool SPU2::IsAudioCaptureActive()
 void SPU2::InternalReset(bool psxmode)
 {
 	spu2Mix = MULTI_ISA_SELECT(spu2Mix);
+	spu2MixBatch = MULTI_ISA_SELECT(spu2MixBatch);
 	ReverbDownsample = MULTI_ISA_SELECT(ReverbDownsample);
 	ReverbUpsample = MULTI_ISA_SELECT(ReverbUpsample);
 
@@ -252,6 +253,7 @@ void SPU2::InternalReset(bool psxmode)
 
 void SPU2::Reset(bool psxmode)
 {
+	MixQueuedSamples();
 	InternalReset(psxmode);
 	UpdateSampleRate();
 }
@@ -260,6 +262,8 @@ void SPU2::OnTargetSpeedChanged()
 {
 	if (!s_output_stream)
 		return;
+
+	MixQueuedSamples();
 
 	if (!s_output_stream->IsStretchEnabled())
 	{
@@ -312,6 +316,8 @@ bool SPU2::Open()
 
 void SPU2::Close()
 {
+	MixQueuedSamples();
+
 	FileLog("[%10d] SPU2 Close\n", Cycles);
 
 	s_output_stream.reset();
@@ -382,7 +388,7 @@ void SPU2::CheckForConfigChanges(const Pcsx2Config& old_config)
 
 void SPU2async()
 {
-	TimeUpdate(psxRegs.cycle);
+	AdvanceTime(psxRegs.cycle);
 }
 
 u16 SPU2read(u32 rmem)
@@ -400,6 +406,7 @@ u16 SPU2read(u32 rmem)
 
 	if (omem == 0x1f9001AC)
 	{
+		SPU2::MixQueuedSamples();
 		Cores[core].ActiveTSA = Cores[core].TSA;
 		for (int i = 0; i < 2; i++)
 		{
@@ -458,6 +465,8 @@ void SPU2write(u32 rmem, u16 value)
 
 s32 SPU2freeze(FreezeAction mode, freezeData* data)
 {
+	SPU2::MixQueuedSamples();
+
 	pxAssume(data != nullptr);
 	if (!data)
 	{

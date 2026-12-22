@@ -29,6 +29,7 @@ V_SPDIF Spdif;
 u16 OutPos;
 u16 InputPos;
 u32 Cycles;
+u16 InputReadPos;
 
 int PlayMode;
 
@@ -37,7 +38,8 @@ StereoOut32 (*ReverbUpsample)(V_Core& core);
 s32 (*ReverbDownsample)(V_Core& core, bool right);
 
 // Function pointer for multi-isa mixer 
-void (*spu2Mix)();
+void (*spu2Mix)(const StereoOut32* input);
+void (*spu2MixBatch)(const StereoOut32 (*input)[2], uint count);
 
 static bool psxmode = false;
 
@@ -126,6 +128,7 @@ void V_Core::Init(int index)
 	DMAPtr = nullptr;
 	PendingKeyOn = 0;
 	OutPos = 0;
+	InputReadPos = 0;
 
 	psxmode = false;
 	psxSoundDataTransferControl = 0;
@@ -288,6 +291,7 @@ __forceinline void CheckDMAProgress(int cid)
 
 		if (((core.AutoDMACtrl & adma_cbit) != adma_cbit) && core.ReadSize)
 		{
+			SPU2::MixQueuedSamples();
 			if (core.IsDMARead)
 				core.FinishDMAread();
 			else
@@ -314,7 +318,118 @@ __forceinline void CheckDMAProgress(int cid)
 static constexpr uint TickInterval = 768;
 static constexpr int SanityInterval = 4800;
 
-__forceinline void TimeUpdate(u64 cClocks)
+// --------------------------------------------------------------------------------------
+//  Batched mixing
+// --------------------------------------------------------------------------------------
+// Nothing the mixer computes can be seen until the IOP touches an SPU2 register, or DMAs to or from SPU2 memory, so
+// samples are put off until then, or until there are enough for a batch: mixing one voice for many samples is a lot
+// cheaper than mixing all of them for every sample. The AutoDMA input is still read on time, as that moves MADR and can
+// raise the DMA interrupt. Needs proper testing with more games.
+
+static StereoOut32 s_queued_input[SPU2_MAX_MIX_BATCH][2];
+static uint s_queued_samples = 0;
+static uint s_samples_until_batch_check = 0;
+
+void SPU2::MixQueuedSamples()
+{
+	if (s_queued_samples > 0)
+	{
+		spu2MixBatch(s_queued_input, s_queued_samples);
+		s_queued_samples = 0;
+	}
+
+	s_samples_until_batch_check = 0;
+}
+
+// Whether the next SPU2_MAX_MIX_BATCH samples can be put off and mixed together. Mixing whole voices one after the other
+// is only the same if none of them reads what is written on the way: the input and capture areas at the start of memory,
+// and the reverb work areas.
+bool CanMixBatch()
+{
+	// Mixing raises IRQs when it passes IRQA, and those have to arrive on time.
+	if (Cores[0].IRQEnable || Cores[1].IRQEnable)
+		return false;
+
+	// Work areas which wrap around the end of memory would need more checks below.
+	for (const V_Core& core : Cores)
+	{
+		if (core.EffectsStartA < core.EffectsEndA && core.EffectsEndA > 0xfffff)
+			return false;
+	}
+
+	// One word per sample, plus the header of each new block.
+	static constexpr u32 reach = SPU2_MAX_MIX_BATCH * 2 + pcm_WordsPerBlock;
+	const auto hits = [](u32 addr) {
+		addr &= ~7u;
+		if (addr < static_cast<u32>(SPU2_DYN_MEMLINE) || (addr + reach) > 0x100000)
+			return true;
+		for (const V_Core& core : Cores)
+		{
+			if (core.EffectsStartA < core.EffectsEndA && (addr + reach) > core.EffectsStartA && addr <= (core.EffectsEndA | 0xffff))
+				return true;
+		}
+		return false;
+	};
+
+	for (const V_Core& core : Cores)
+	{
+		for (const V_Voice& voice : core.Voices)
+		{
+			if (hits(voice.NextA) || hits(voice.LoopStartA))
+				return false;
+		}
+	}
+
+	return true;
+}
+
+static __forceinline void MixSample()
+{
+	if (s_queued_samples == 0)
+	{
+		for (int c = 0; c < 2; c++)
+		{
+			if (Cores[c].PendingKeyOff)
+			{
+				StopVoices(c, Cores[c].PendingKeyOff);
+				Cores[c].PendingKeyOff = 0;
+			}
+
+			if (Cores[c].PendingKeyOn)
+			{
+				StartVoices(c, Cores[c].PendingKeyOn);
+				Cores[c].PendingKeyOn = 0;
+			}
+		}
+	}
+
+	// CDDA mode reads its input after mixing.
+	bool batch = (s_queued_samples > 0);
+	if (!batch && !(PlayMode & 8))
+	{
+		if (s_samples_until_batch_check > 0)
+			s_samples_until_batch_check--;
+		else if (!(batch = CanMixBatch()))
+			s_samples_until_batch_check = SPU2_MAX_MIX_BATCH;
+	}
+
+	StereoOut32* input = s_queued_input[s_queued_samples];
+	input[0] = Cores[0].ReadInput(InputReadPos);
+	input[1] = (PlayMode & 8) ? StereoOut32::Empty : Cores[1].ReadInput(InputReadPos);
+	InputReadPos = (InputReadPos + 1) & 0x1ff;
+
+	if (!batch)
+	{
+		Cycles++;
+		spu2Mix(input);
+	}
+	else if (++s_queued_samples == SPU2_MAX_MIX_BATCH)
+	{
+		SPU2::MixQueuedSamples();
+	}
+}
+
+void AdvanceTime(u64 cClocks)
 {
 	u32 dClocks = cClocks - lClocks;
 
@@ -342,28 +457,18 @@ __forceinline void TimeUpdate(u64 cClocks)
 	{
 		dClocks -= TickInterval;
 		lClocks += TickInterval;
-		Cycles++;
-
-		for(int c = 0; c < 2; c++)
-		{
-			if (Cores[c].PendingKeyOff)
-			{
-				StopVoices(c, Cores[c].PendingKeyOff);
-				Cores[c].PendingKeyOff = 0;
-			}
-
-			if (Cores[c].PendingKeyOn)
-			{
-				StartVoices(c, Cores[c].PendingKeyOn);
-				Cores[c].PendingKeyOn = 0;
-			}
-		}
-
-		spu2Mix();
+		MixSample();
 	}
 
 	CheckDMAProgress(0);
 	CheckDMAProgress(1);
+}
+
+// Same, but also mixes everything up to the given clock. Has to be called before touching SPU2 state.
+void TimeUpdate(u64 cClocks)
+{
+	AdvanceTime(cClocks);
+	SPU2::MixQueuedSamples();
 }
 
 __forceinline void UpdateSpdifMode()

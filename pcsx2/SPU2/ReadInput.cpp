@@ -84,11 +84,10 @@ StereoOut32 V_Core::ReadInput_HiFi()
 	return retval;
 }
 
-StereoOut32 V_Core::ReadInput()
+StereoOut32 V_Core::ReadInput(u16 ReadIndex)
 {
 	// Bypass mode below leaves this untouched: the input is silence, not whatever the caller's registers held.
 	StereoOut32 retval(0, 0);
-	u16 ReadIndex = OutPos;
 
 	for (int i = 0; i < 2; i++)
 		if (Cores[i].IRQEnable && (0x2000 + (Index << 10) + ReadIndex) == (Cores[i].IRQA & 0xfffffdff))
@@ -103,8 +102,8 @@ StereoOut32 V_Core::ReadInput()
 	}
 
 #ifdef PCSX2_DEVBUILD
-	DebugCores[Index].admaWaveformL[OutPos % 0x100] = retval.Left;
-	DebugCores[Index].admaWaveformR[OutPos % 0x100] = retval.Right;
+	DebugCores[Index].admaWaveformL[ReadIndex % 0x100] = retval.Left;
+	DebugCores[Index].admaWaveformR[ReadIndex % 0x100] = retval.Right;
 #endif
 
 	// Simulate MADR increase, GTA VC tracks the MADR address for calculating a certain point in the buffer

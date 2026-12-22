@@ -63,6 +63,9 @@ u32 GetConsoleSampleRate();
 /// Tells SPU2 to forward audio packets to GSCapture.
 void SetAudioCaptureActive(bool active);
 bool IsAudioCaptureActive();
+
+/// Mixes the samples which were put off so far. Call before touching SPU2 state, if TimeUpdate() is not.
+void MixQueuedSamples();
 } // namespace SPU2
 
 void SPU2write(u32 mem, u16 value);
@@ -81,6 +84,7 @@ void SPU2writeDMA7Mem(u16* pMem, u32 size);
 extern u64 lClocks;
 
 extern void CounterUpdate(u32 DMAICounter);
+extern void AdvanceTime(u64 cClocks);
 extern void TimeUpdate(u64 cClocks);
 extern void SPU2_FastWrite(u32 rmem, u16 value);
 
