@@ -26,6 +26,9 @@ class VU_Thread final {
 	alignas(__cachelinesize) int  m_read_pos; // temporary read pos (local to the VU thread)
 	// Each of these is written by a different thread at a high rate: keep them on separate cache lines.
 	alignas(__cachelinesize) int  m_write_pos; // temporary write pos (local to the EE thread)
+	// EE-thread copy of m_ato_read_pos. The reader only moves towards the write position, so a stale copy can only
+	// under-report free space; the shared line is re-read when the copy says there is not enough. Needs proper testing.
+	int m_cached_read_pos = 0;
 	// EE-thread only. Within one vifTransferLoop only the first unpack kicks the VU thread; later ones just
 	// mark a kick as owed, paid by EndVifBatch() or by anything that waits on / kicks the VU thread.
 	// Needs proper testing (lost wakeups would show up as a hang in WaitVU).

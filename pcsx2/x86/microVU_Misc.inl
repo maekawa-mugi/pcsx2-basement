@@ -290,6 +290,10 @@ static void mVUTBit()
 
 static void mVUEBit()
 {
+	// Already pending: skip the locked write. See Get_MTVUChanges().
+	if (vu1Thread.mtvuInterrupts.load(std::memory_order_relaxed) & VU_Thread::InterruptFlagVUEBit)
+		return;
+
 	vu1Thread.mtvuInterrupts.fetch_or(VU_Thread::InterruptFlagVUEBit, std::memory_order_release);
 }
 

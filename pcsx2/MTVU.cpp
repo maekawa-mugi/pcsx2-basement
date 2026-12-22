@@ -138,6 +138,7 @@ void VU_Thread::Reset()
 	vuCycleIdx = 0;
 	m_kick_pending = false;
 	m_kicked_in_batch = false;
+	m_cached_read_pos = 0;
 	m_ato_write_pos = 0;
 	m_write_pos = 0;
 	m_ato_read_pos = 0;
@@ -159,8 +160,18 @@ void VU_Thread::ExecuteRingBuffer()
 		if (m_shutdown_flag.load(std::memory_order_acquire))
 			break;
 
-		while (m_ato_read_pos.load(std::memory_order_relaxed) != GetWritePos())
+		// Everything up to an observed write position is complete, so only re-read the EE thread's line after
+		// catching up with it. A wrap publishes position 0, which is seen on that re-read.
+		s32 write_pos = GetWritePos();
+		for (;;)
 		{
+			const s32 read_pos = m_ato_read_pos.load(std::memory_order_relaxed);
+			if (read_pos == write_pos)
+			{
+				write_pos = GetWritePos();
+				if (read_pos == write_pos)
+					break;
+			}
 			u32 tag = Read();
 			switch (tag)
 			{
@@ -229,9 +240,18 @@ void VU_Thread::ExecuteRingBuffer()
 // Should only be called by ReserveSpace()
 __ri void VU_Thread::WaitOnSize(s32 size, bool before_wrap)
 {
+	// Try the EE thread's copy first. Not before a wrap, which needs the reader's real position.
+	if (!before_wrap)
+	{
+		const s32 cached = m_cached_read_pos;
+		if (cached <= m_write_pos || cached > m_write_pos + size)
+			return;
+	}
+
 	for (;;)
 	{
 		s32 readPos = GetReadPos();
+		m_cached_read_pos = readPos;
 		// A reader still at 0 hasn't started this lap; once the writer wraps to 0 it would look caught up.
 		if (readPos <= m_write_pos && (readPos != 0 || !before_wrap))
 			break; // MTVU is reading in back of write_pos
@@ -380,6 +400,11 @@ void VU_Thread::Get_MTVUChanges()
 	if (!interrupts)
 		return;
 
+	// An E-bit on its own has nothing to do unless VPU_STAT still shows VU1 state. Leave the flag set then: mVUEBit()
+	// skips its locked write while it is set, so the line stays shared between the two cores. Needs proper testing.
+	if (interrupts == InterruptFlagVUEBit && (!INSTANT_VU1 || !(VU0.VI[REG_VPU_STAT].UL & 0xFF00)))
+		return;
+
 	if (interrupts & InterruptFlagSignal)
 	{
 		std::atomic_thread_fence(std::memory_order_acquire);
@@ -487,10 +512,15 @@ void VU_Thread::ExecuteVU(u32 vu_addr, u32 vif_top, u32 vif_itop, u32 fbrst)
 	CommitWritePos();
 	gifUnit.TransferGSPacketData(GIF_TRANS_MTVU, NULL, 0);
 	KickStart();
-	u32 cycles = std::max(Get_vuCycles(), 4u);
-	u32 skip_cycles = std::min(cycles, 3000u);
-	cpuRegs.cycle += skip_cycles * EmuConfig.Speedhacks.EECycleSkip;
-	VU0.cycle += skip_cycles * EmuConfig.Speedhacks.EECycleSkip;
+	// vuCycles was just written by the VU thread; only read it when something uses it.
+	u32 cycles = 4;
+	if (!INSTANT_VU1 || EmuConfig.Speedhacks.EECycleSkip != 0)
+	{
+		cycles = std::max(Get_vuCycles(), 4u);
+		u32 skip_cycles = std::min(cycles, 3000u);
+		cpuRegs.cycle += skip_cycles * EmuConfig.Speedhacks.EECycleSkip;
+		VU0.cycle += skip_cycles * EmuConfig.Speedhacks.EECycleSkip;
+	}
 	Get_MTVUChanges();
 
 	if (!INSTANT_VU1)

@@ -845,7 +845,7 @@ struct Gif_Unit
 	__fi int checkPaths(bool p1, bool p2, bool p3, bool checkQ = false)
 	{
 		int ret = 0;
-		ret |= (p1 && !gifPath[GIF_PATH_1].isDone()) << 0;
+		ret |= (p1 && !isPath1Done()) << 0;
 		ret |= (p2 && !gifPath[GIF_PATH_2].isDone()) << 1;
 		ret |= (p3 && !gifPath[GIF_PATH_3].isDone()) << 2;
 		return ret | (checkQ ? checkQueued(p1, p2, p3) : 0);
@@ -876,6 +876,15 @@ struct Gif_Unit
 		}
 	}
 
+	// With MTVU, path 1's idx/state/offsets share a cache line the VU thread writes for every packet, and the EE thread
+	// only needs fakePackets (its own line) to know whether the path is done. Needs proper testing.
+	__fi bool isPath1Done() const
+	{
+		if (THREAD_VU1)
+			return !gifPath[GIF_PATH_1].mtvu.fakePackets;
+		return gifPath[GIF_PATH_1].isDone();
+	}
+
 	// Processes gif packets and performs path arbitration
 	// on EOPs or on Path 3 Images when IMT is set.
 	int Execute(bool isPath3, bool isResume)
@@ -889,7 +898,9 @@ struct Gif_Unit
 		bool path3Check = isPath3;
 		int curPath = stat.APATH > 0 ? stat.APATH - 1 : 0; //Init to zero if no path is already set.
 		gifPath[2].dmaRewind = 0;
-		stat.OPH = 1;
+		// stat.OPH = 1, as a 32-bit store: a byte-sized bitfield store followed by the 32-bit reads below cannot be
+		// store-forwarded, and waits until every earlier store (some to contended lines) has drained.
+		*const_cast<volatile u32*>(&stat._u32) = stat._u32 | (1u << 9);
 
 		for (;;)
 		{
@@ -929,12 +940,13 @@ struct Gif_Unit
 					break; // Not finished with GS packet
 				}
 				//DevCon.WriteLn("Adding GS Packet for path %d", stat.APATH);
-				if (gifPath[curPath].state == GIF_PATH_WAIT || gifPath[curPath].state == GIF_PATH_IDLE)
+				// The VU thread never changes path 1's state, so a fake packet is always complete.
+				if (gsPack.size == ~0u || gifPath[curPath].state == GIF_PATH_WAIT || gifPath[curPath].state == GIF_PATH_IDLE)
 				{
 					AddCompletedGSPacket(gsPack, (GIF_PATH)(stat.APATH - 1));
 				}
 			}
-			if (!gsSIGNAL.queued && !gifPath[0].isDone())
+			if (!gsSIGNAL.queued && !isPath1Done())
 			{
 				GUNIT_WARN("Swapping to PATH 1");
 				stat.APATH = 1;
@@ -983,7 +995,7 @@ struct Gif_Unit
 		//Some loaders/Refresh Rate selectors and things dont issue "End of Packet" commands
 		//So we look and see if the end of the last tag is all there, if so, stick it in the buffer for the GS :)
 		//(Invisible Screens on Terminator 3 and Growlanser 2/3)
-		if (gifPath[curPath].curOffset == gifPath[curPath].curSize)
+		if (stat.APATH && gifPath[curPath].curOffset == gifPath[curPath].curSize)
 		{
 			FlushToMTGS();
 		}
