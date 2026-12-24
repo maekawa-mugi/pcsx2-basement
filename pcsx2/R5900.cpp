@@ -65,6 +65,7 @@ void cpuReset()
 {
 	EEMemory::ResetFullTLBDiagnosticTrace();
 	std::memset(&cpuRegs, 0, sizeof(cpuRegs));
+	EEMmu::g_pending_random_steps = 0;
 	std::memset(&fpuRegs, 0, sizeof(fpuRegs));
 	std::memset(&tlb, 0, sizeof(tlb));
 	cachedTlbs.count = 0;

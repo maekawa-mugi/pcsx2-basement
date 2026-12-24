@@ -481,6 +481,7 @@ namespace R5900
 
 				void TLBWR()
 				{
+					EEMmu::SyncRandom();
 					const u8 j = cpuRegs.CP0.n.Random & 0x3f;
 
 					if (j > 47)
@@ -592,6 +593,7 @@ cpuRegs.PERF.n.pccr, cpuRegs.PERF.n.pcr0, cpuRegs.PERF.n.pcr1, _Imm_ & 0x3F);*/
 							if (EmuConfig.Cpu.EnableExperimentalEETLB)
 							{
 								cpuRegs.CP0.n.Random = 47;
+								EEMmu::g_pending_random_steps = 0;
 #ifdef PCSX2_DEVBUILD
 								static bool reported_invalid_wired = false;
 								if (!reported_invalid_wired && cpuRegs.CP0.n.Wired > 47)

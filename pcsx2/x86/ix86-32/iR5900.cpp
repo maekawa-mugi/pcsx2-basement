@@ -1441,6 +1441,9 @@ static void recExecute()
 
 	eeCpuExecuting = false;
 
+	// Savestates and the debugger read the registers directly.
+	EEMmu::SyncRandom();
+
 	EE::Profiler.Print();
 }
 
@@ -1558,8 +1561,6 @@ void recClear(u32 addr, u32 size)
 
 static int* s_pCode;
 
-static constexpr u32 FULL_TLB_RANDOM_FALLBACK = 47;
-
 static bool recInstructionHasDelaySlot(u32 instruction)
 {
 	const u32 flags = GetInstruction(instruction).flags;
@@ -1589,18 +1590,27 @@ static void recExecuteCrossPageBranchInterpreter(u32 branch_pc)
 	intUpdateCPUCycles();
 }
 
-static void recAdvanceFullTLBRandomInline()
+// CP0.Random is decremented for every instruction, but hardly anything reads it. Blocks only count their instructions
+// where they are left, and EEMmu::SyncRandom() does the rest when needed. Needs proper testing.
+static u32 s_random_steps = 0; // instructions compiled on this path which were not counted yet
+static u32 s_saved_random_steps = 0;
+
+static void recEmitRandomSteps(u32 steps)
 {
-	// Wired is read at run time: it is not part of the block guard, so a block compiled before a
-	// Wired write must still wrap at the new value. A Wired above 47 always compares greater, which
-	// gives the interpreter's fallback of 47. Needs proper testing with Wired changes after compile.
-	const xRegister32 random(_allocX86reg(X86TYPE_TEMP, 0, MODE_CALLEESAVED));
-	xMOV(random, ptr32[&cpuRegs.CP0.n.Random]);
-	xDEC(random);
-	xCMP(random, ptr32[&cpuRegs.CP0.n.Wired]);
-	xCMOVL(random, ptr32[&FULL_TLB_RANDOM_FALLBACK]);
-	xMOV(ptr32[&cpuRegs.CP0.n.Random], random);
-	_freeX86reg(random.GetId());
+	if (steps != 0)
+		xADD(ptr32[&EEMmu::g_pending_random_steps], steps);
+}
+
+u32 recGetPendingRandomSteps()
+{
+	return s_random_steps;
+}
+
+// For code in the middle of a block which is about to use Random.
+void recFlushRandomSteps()
+{
+	recEmitRandomSteps(s_random_steps);
+	s_random_steps = 0;
 }
 
 u32 recFetchInstruction(u32 address)
@@ -1951,6 +1961,7 @@ is_unsafe:
 void SaveBranchState()
 {
 	s_savenBlockCycles = s_nBlockCycles;
+	s_saved_random_steps = s_random_steps;
 	memcpy(s_saveConstRegs, g_cpuConstRegs, sizeof(g_cpuConstRegs));
 	s_saveHasConstReg = g_cpuHasConstReg;
 	s_saveFlushedConstReg = g_cpuFlushedConstReg;
@@ -1962,6 +1973,7 @@ void SaveBranchState()
 void LoadBranchState()
 {
 	s_nBlockCycles = s_savenBlockCycles;
+	s_random_steps = s_saved_random_steps;
 
 	memcpy(g_cpuConstRegs, s_saveConstRegs, sizeof(g_cpuConstRegs));
 	g_cpuHasConstReg = s_saveHasConstReg;
@@ -2110,6 +2122,7 @@ void recEmitFullTLBAccessFaultExit()
 	xCMP(ptr8[EEMemory::GetRecompilerAccessFaultAddress()], 0);
 	xForwardJZ32 no_fault;
 	_eeFlushAllDirty();
+	recEmitRandomSteps(s_random_steps);
 	xADD(ptr64[&cpuRegs.cycle], scaleblockcycles());
 	xJMP(DispatcherReg);
 
@@ -2148,7 +2161,7 @@ u32 recGetFullTLBScaledBlockCycles()
 	return scaleblockcycles();
 }
 
-void recEmitFullTLBAccessFaultExitForThunk(u32 stack_size, u32 scaled_cycles)
+void recEmitFullTLBAccessFaultExitForThunk(u32 stack_size, u32 scaled_cycles, u32 random_steps)
 {
 	pxAssert(EmuConfig.Cpu.EnableExperimentalEETLB);
 
@@ -2166,6 +2179,7 @@ void recEmitFullTLBAccessFaultExitForThunk(u32 stack_size, u32 scaled_cycles)
 	_eeFlushAllDirty();
 	if (stack_size != 0)
 		xADD(rsp, stack_size);
+	recEmitRandomSteps(random_steps);
 	xADD(ptr64[&cpuRegs.cycle], scaled_cycles);
 	xJMP(DispatcherReg);
 
@@ -2252,6 +2266,8 @@ static void iBranchTest(u32 newpc, bool register_exit)
 	// Equiv code to:
 	//    cpuRegs.cycle += blockcycles;
 	//    if ( cpuRegs.cycle > g_nextEventCycle ) { DoEvents(); }
+
+	recEmitRandomSteps(s_random_steps);
 
 	if (!EmuConfig.Cpu.EnableExperimentalEETLB && EmuConfig.Speedhacks.WaitLoop && s_nBlockFF && newpc == s_branchTo)
 	{
@@ -2605,7 +2621,7 @@ void recompileNextInstruction(bool delayslot, bool swapped_delay_slot)
 
 	cpuRegs.code = instruction;
 	if (EmuConfig.Cpu.EnableExperimentalEETLB)
-		recAdvanceFullTLBRandomInline();
+		s_random_steps++;
 
 	if (!delayslot)
 	{
@@ -4085,6 +4101,7 @@ static void recRecompile(const u32 startpc)
 
 	// reset recomp state variables
 	s_nBlockCycles = 0;
+	s_random_steps = 0;
 	s_nBlockInterlocked = false;
 	pc = startpc;
 	g_cpuHasConstReg = g_cpuFlushedConstReg = 1;
@@ -4603,6 +4620,7 @@ StartRecomp:
 			{
 				xMOV(ptr32[&cpuRegs.pc], pc);
 				recCountExit(pc);
+				recEmitRandomSteps(s_random_steps);
 				xADD(ptr64[&cpuRegs.cycle], scaleblockcycles());
 				recBlocks.Link(HWADDR(pc), xJcc32());
 			}

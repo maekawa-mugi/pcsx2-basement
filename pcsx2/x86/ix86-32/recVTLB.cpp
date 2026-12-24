@@ -70,6 +70,7 @@ struct FullTLBFastmemReadSlowpath
 	u32 guest_pc = 0;
 	u32 context_pc = 0;
 	u32 scaled_cycles = 0;
+	u32 random_steps = 0;
 	u32 gpr_bitmask = 0;
 	u32 fpr_bitmask = 0;
 	u8 address_register = 0;
@@ -221,6 +222,7 @@ static void QueueFullTLBFastmemReadSlowpath(std::unique_ptr<xForwardJNZ32> align
 	slowpath.guest_pc = pc;
 	slowpath.context_pc = g_recompilingDelaySlot ? (pc + 4) : pc;
 	slowpath.scaled_cycles = recGetFullTLBScaledBlockCycles();
+	slowpath.random_steps = recGetPendingRandomSteps();
 	slowpath.gpr_bitmask = GetAllocatedGPRBitmask();
 	slowpath.fpr_bitmask = GetAllocatedXMMBitmask();
 	slowpath.address_register = static_cast<u8>(address_register);
@@ -372,7 +374,7 @@ static void EmitFullTLBFastmemReadSlowpath(FullTLBFastmemReadSlowpath& slowpath)
 
 	xMOV(ptr32[&cpuRegs.branch], 0);
 	RestoreFullTLBCompilerState(slowpath.state);
-	recEmitFullTLBAccessFaultExitForThunk(stack_size, slowpath.scaled_cycles);
+	recEmitFullTLBAccessFaultExitForThunk(stack_size, slowpath.scaled_cycles, slowpath.random_steps);
 
 	// Success rejoins immediately after the faultable native read. The guest
 	// destination write is emitted there, so a fault never commits a load result.

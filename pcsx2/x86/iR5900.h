@@ -92,7 +92,9 @@ void recPrepareFullTLBAccessContext();
 void recFinishFullTLBAccessContext();
 void recEmitFullTLBAccessFaultExit();
 u32 recGetFullTLBScaledBlockCycles();
-void recEmitFullTLBAccessFaultExitForThunk(u32 stack_size, u32 scaled_cycles);
+u32 recGetPendingRandomSteps();
+void recFlushRandomSteps();
+void recEmitFullTLBAccessFaultExitForThunk(u32 stack_size, u32 scaled_cycles, u32 random_steps);
 
 namespace R5900
 {

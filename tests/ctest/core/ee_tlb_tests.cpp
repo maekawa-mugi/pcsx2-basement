@@ -887,6 +887,23 @@ TEST(EETLBInstructions, RandomDecrementsAndWrapsAtWired)
 	EXPECT_TRUE(EEMmu::HasWarning(warnings, EEMmu::Warning::InvalidWired));
 }
 
+TEST(EETLBInstructions, RandomAdvancesByManySteps)
+{
+	for (u32 wired = 0; wired <= 50; wired++)
+	{
+		for (u32 start = 0; start < 64; start++)
+		{
+			u32 expected = start;
+			for (u32 count = 0; count <= 200; count++)
+			{
+				ASSERT_EQ(EEMmu::AdvanceRandomBy(start, wired, count), expected)
+					<< "wired=" << wired << " start=" << start << " count=" << count;
+				expected = EEMmu::AdvanceRandom(expected, wired);
+			}
+		}
+	}
+}
+
 TEST(EETLBInstructions, TranslationGenerationInvalidatesOnlyChangedEntry)
 {
 	const u32 global_before = EEMmu::GetTranslationGeneration();

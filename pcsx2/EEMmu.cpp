@@ -576,6 +576,28 @@ namespace EEMmu
 		return random - 1;
 	}
 
+	u32 AdvanceRandomBy(u32 random, u32 wired, u32 count)
+	{
+		if (count == 0)
+			return random;
+		if (wired > 47)
+			return 47;
+
+		// Random counts down to Wired, and continues from 47.
+		const u32 steps_to_reload = (random > 47 || random <= wired) ? 1 : (random - wired + 1);
+		if (count < steps_to_reload)
+			return random - count;
+		return 47 - (count - steps_to_reload) % (48 - wired);
+	}
+
+	u32 g_pending_random_steps = 0;
+
+	void SyncRandom()
+	{
+		cpuRegs.CP0.n.Random = AdvanceRandomBy(cpuRegs.CP0.n.Random, cpuRegs.CP0.n.Wired, g_pending_random_steps);
+		g_pending_random_steps = 0;
+	}
+
 	u32 GetTranslationGeneration()
 	{
 		return s_translation_generation;

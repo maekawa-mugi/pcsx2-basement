@@ -160,6 +160,13 @@ namespace EEMmu
 	void ReadTLBEntry(const tlbs& entry, u32* page_mask, u32* entry_hi, u32* entry_lo0, u32* entry_lo1);
 	ProbeResult ProbeTLB(const tlbs* entries, size_t entry_count, u32 entry_hi);
 	u32 AdvanceRandom(u32 random, u32 wired, Warning* warnings = nullptr);
+	// Same as calling AdvanceRandom() count times.
+	u32 AdvanceRandomBy(u32 random, u32 wired, u32 count);
+
+	// Instructions the recompiler has run, but which CP0.Random has not been decremented for yet. Call SyncRandom()
+	// before looking at Random, and before Wired changes.
+	extern u32 g_pending_random_steps;
+	void SyncRandom();
 
 	// The global generation is retained for diagnostics. Recompiler caches use the
 	// entry generations so an unrelated TLB write does not invalidate every mapping.

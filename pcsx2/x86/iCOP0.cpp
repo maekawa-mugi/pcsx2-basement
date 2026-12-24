@@ -9,6 +9,7 @@
 
 #include "Common.h"
 #include "COP0.h"
+#include "EEMmu.h"
 #include "R5900OpcodeTables.h"
 #include "iR5900.h"
 
@@ -96,6 +97,7 @@ namespace R5900
 				}
 				void recTLBWR()
 				{
+					recFlushRandomSteps();
 					recCall(Interp::TLBWR);
 					if (EmuConfig.Cpu.EnableExperimentalEETLB)
 						g_branch = 2;
@@ -211,6 +213,13 @@ namespace R5900
 						return;
 					}
 
+					if (_Rd_ == 1 && EmuConfig.Cpu.EnableExperimentalEETLB)
+					{
+						iFlushCall(FLUSH_INTERPRETER);
+						recFlushRandomSteps();
+						xFastCall((void*)EEMmu::SyncRandom);
+					}
+
 					const int regt = _allocX86reg(X86TYPE_GPR, _Rt_, MODE_WRITE);
 					xMOVSX(xRegister64(regt), ptr32[&cpuRegs.CP0.r[_Rd_]]);
 				}
@@ -219,6 +228,8 @@ namespace R5900
 				{
 					if (EmuConfig.Cpu.EnableExperimentalEETLB)
 					{
+						if (_Rd_ == 6) // sets Random
+							recFlushRandomSteps();
 						recCall(Interp::MTC0);
 						if (_Rd_ == 6 || _Rd_ == 10 || _Rd_ == 12 || _Rd_ == 16)
 							g_branch = 2;

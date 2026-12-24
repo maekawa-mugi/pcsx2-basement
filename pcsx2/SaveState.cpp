@@ -197,6 +197,7 @@ bool SaveStateBase::FreezeInternals(Error* error)
 	if (!FreezeTag("cpuRegs"))
 		return false;
 
+	EEMmu::SyncRandom(); // before saving, and leaves nothing pending for the loaded registers
 	Freeze(cpuRegs);		// cpu regs + COP0
 	Freeze(psxRegs);		// iop regs
 	Freeze(fpuRegs);
