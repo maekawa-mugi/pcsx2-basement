@@ -30,7 +30,19 @@ void WriteCP0Status(u32 value)
 	COP0_UpdatePCCR();
 	cpuRegs.CP0.n.Status.val = value;
 	EEMemory::UpdateRecompilerJitContextKeys();
-	cpuSetNextEventDelta(4);
+
+	// Interrupts can only have become possible if something is already pending, so there is no need for an event test
+	// every time a game toggles the interrupt mask. The COP0 timer is only checked in event tests, so it still needs
+	// one. Needs proper testing.
+	if (value & 0x8000)
+	{
+		cpuSetNextEventDelta(4);
+	}
+	else
+	{
+		cpuTestINTCInts();
+		cpuTestDMACInts();
+	}
 }
 
 void WriteCP0Config(u32 value)
