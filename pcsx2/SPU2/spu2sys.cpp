@@ -346,10 +346,6 @@ void SPU2::MixQueuedSamples()
 // and the reverb work areas.
 bool CanMixBatch()
 {
-	// Mixing raises IRQs when it passes IRQA, and those have to arrive on time.
-	if (Cores[0].IRQEnable || Cores[1].IRQEnable)
-		return false;
-
 	// Work areas which wrap around the end of memory would need more checks below.
 	for (const V_Core& core : Cores)
 	{
@@ -357,12 +353,44 @@ bool CanMixBatch()
 			return false;
 	}
 
+	// Mixing raises an IRQ when it passes IRQA, and that has to arrive on time. Streaming games leave IRQs enabled all
+	// the time, but only get close to IRQA once in a while. One which was already raised does not repeat until it gets
+	// disabled, which is a register write.
+	u32 irq_addrs[2];
+	uint irq_count = 0;
+	for (int i = 0; i < 2; i++)
+	{
+		if (Cores[i].IRQEnable && !(Spdif.Info & (4 << i)))
+			irq_addrs[irq_count++] = Cores[i].IRQA;
+	}
+
+	for (uint i = 0; i < irq_count; i++)
+	{
+		const u32 irqa = irq_addrs[i];
+
+		// The capture areas are all written at OutPos. ReadInput() checks the input areas after them on time.
+		if (irqa >= 0x400 && irqa < 0x2000 && ((irqa - static_cast<u32>(OutPos)) & 0x1ff) < SPU2_MAX_MIX_BATCH)
+			return false;
+
+		// Reverb touches many places in its work area for every sample, same condition as in DoReverb().
+		for (const V_Core& core : Cores)
+		{
+			if (core.FxEnable && irqa >= core.EffectsStartA && irqa <= core.EffectsEndA)
+				return false;
+		}
+	}
+
 	// One word per sample, plus the header of each new block.
 	static constexpr u32 reach = SPU2_MAX_MIX_BATCH * 2 + pcm_WordsPerBlock;
-	const auto hits = [](u32 addr) {
+	const auto hits = [&irq_addrs, irq_count](u32 addr) {
 		addr &= ~7u;
 		if (addr < static_cast<u32>(SPU2_DYN_MEMLINE) || (addr + reach) > 0x100000)
 			return true;
+		for (uint i = 0; i < irq_count; i++)
+		{
+			if ((irq_addrs[i] - addr) < reach)
+				return true;
+		}
 		for (const V_Core& core : Cores)
 		{
 			if (core.EffectsStartA < core.EffectsEndA && (addr + reach) > core.EffectsStartA && addr <= (core.EffectsEndA | 0xffff))
