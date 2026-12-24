@@ -175,6 +175,8 @@ def start(args):
                "-elf", str(elf), *extra]
     if args.deterministic:
         command.append("-agent-deterministic")
+    if getattr(args, "headless", False):
+        command.append("-headless")
     options = dict(stdin=subprocess.DEVNULL, cwd=str(executable.parent))
     if os.name == "nt":
         options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
@@ -340,7 +342,7 @@ def replay(args):
     deadline = time.monotonic() + args.timeout
     start_args = argparse.Namespace(run=args.run, exe=args.exe or manifest["executable"],
         elf=str(source / "inputs/guest.elf"), data_dir=str(source / "environment"),
-        pcsx2_args=[], deterministic=True, replay_source=str(source), timeout=args.timeout, quiet=True)
+        pcsx2_args=[], deterministic=True, headless=args.headless, replay_source=str(source), timeout=args.timeout, quiet=True)
     start(start_args)
     client = Client(args.run)
     epoch = client.status()["epoch"]
@@ -413,10 +415,12 @@ def parser():
     s.add_argument("--data-dir", required=True, help="Parent of PCSX2/inis/PCSX2.ini (the existing -datapath convention)")
     s.add_argument("--timeout", type=float, default=30)
     s.add_argument("--deterministic", action="store_true", help="Isolated ELF profile; starts paused")
+    s.add_argument("--headless", action="store_true", help="Run without any window; needs a build with -headless")
     s.add_argument("pcsx2_args", nargs=argparse.REMAINDER)
     subs.add_parser("status")
     s = subs.add_parser("replay")
     s.add_argument("--source", required=True)
+    s.add_argument("--headless", action="store_true", help="Run without any window")
     s.add_argument("--exe", help="Must match recorded executable and sibling DLL hashes")
     s.add_argument("--timeout", type=float, default=120)
     for name in ("registers", "run-events"):

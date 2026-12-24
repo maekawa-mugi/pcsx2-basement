@@ -1429,7 +1429,7 @@ void MainWindow::updateWindowTitle()
 void MainWindow::updateWindowState(bool force_visible)
 {
 	// Skip all of this when we're closing, since we don't want to make ourselves visible and cancel it.
-	if (m_is_closing)
+	if (m_is_closing || QtHost::InHeadlessMode())
 		return;
 
 	const bool hide_window = !isRenderingToMain() && shouldHideMainWindow();

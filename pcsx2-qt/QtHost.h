@@ -243,6 +243,9 @@ namespace QtHost
 	/// Sets the icon theme, based on the current style (light/dark).
 	void SetIconThemeFromStyle();
 
+	/// Returns true if no window may be shown at all (-headless).
+	bool InHeadlessMode();
+
 	/// Returns true if the calling thread is the UI thread.
 	bool IsOnUIThread();
 

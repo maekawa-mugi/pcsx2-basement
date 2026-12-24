@@ -56,6 +56,7 @@
 
 #include "fmt/format.h"
 
+#include <atomic>
 #include <cmath>
 #include <csignal>
 
@@ -93,6 +94,8 @@ static std::unique_ptr<INISettingsInterface> s_secrets_settings_interface;
 static bool s_batch_mode = false;
 static QString s_agent_console_directory;
 static bool s_nogui_mode = false;
+static bool s_headless_mode = false;
+static std::atomic_bool s_headless_startup_failed{false};
 static bool s_start_big_picture_mode = false;
 static bool s_start_fullscreen = false;
 static bool s_test_config_and_exit = false;
@@ -247,6 +250,11 @@ void EmuThread::startVM(std::shared_ptr<VMBootParameters> boot_params)
 				return;
 			}
 			Host::ReportErrorAsync(TRANSLATE_STR("QtHost", "Startup Error"), error.GetDescription());
+			if (s_headless_mode)
+			{
+				s_headless_startup_failed = true;
+				QtHost::RunOnUIThread([] { QCoreApplication::exit(EXIT_FAILURE); });
+			}
 			return;
 		}
 
@@ -546,6 +554,9 @@ void EmuThread::setSurfaceless(bool surfaceless)
 		QMetaObject::invokeMethod(this, "setSurfaceless", Qt::QueuedConnection, Q_ARG(bool, surfaceless));
 		return;
 	}
+
+	// Nothing may bring the window back in headless mode, resuming the VM would do so otherwise.
+	surfaceless |= s_headless_mode;
 
 	if (!MTGS::IsOpen() || m_is_surfaceless == surfaceless)
 		return;
@@ -922,6 +933,7 @@ std::optional<WindowInfo> EmuThread::acquireRenderWindow(bool recreate_window)
 	const bool render_to_main = !m_is_exclusive_fullscreen && !window_fullscreen && m_is_rendering_to_main;
 #endif
 
+	m_is_surfaceless |= s_headless_mode;
 	return emit onAcquireRenderWindowRequested(recreate_window, window_fullscreen, render_to_main, m_is_surfaceless);
 }
 
@@ -1351,6 +1363,15 @@ void Host::OnCaptureStopped()
 	emit g_emu_thread->onCaptureStopped();
 }
 
+// Startup errors have to end up somewhere without a dialog when nobody is there to close it.
+static void ReportStartupError(const QString& title, const QString& message)
+{
+	if (s_headless_mode)
+		std::fprintf(stderr, "%s: %s\n", title.toUtf8().constData(), message.toUtf8().constData());
+	else
+		QMessageBox::critical(nullptr, title, message);
+}
+
 bool QtHost::InitializeConfig()
 {
 	Error error;
@@ -1364,7 +1385,7 @@ bool QtHost::InitializeConfig()
 			std::fprintf(stderr, "Agent console: resources directory missing.\n");
 			return false;
 		}
-		QMessageBox::critical(nullptr, QStringLiteral("PCSX2 Basement"),
+		ReportStartupError(QStringLiteral("PCSX2 Basement"),
 			QStringLiteral("Resources directory is missing, your installation is incomplete."));
 		return false;
 	}
@@ -1377,8 +1398,7 @@ bool QtHost::InitializeConfig()
 			return false;
 		}
 		// no point translating, config isn't loaded
-		QMessageBox::critical(
-			nullptr, QStringLiteral("PCSX2 Basement"),
+		ReportStartupError(QStringLiteral("PCSX2 Basement"),
 			QStringLiteral("Failed to create data directory at path\n\n%1\n\n"
 						   "The error was: %2\n"
 						   "Please ensure this directory is writable. You can also try portable mode "
@@ -1400,6 +1420,11 @@ bool QtHost::InitializeConfig()
 	Host::Internal::SetBaseSettingsLayer(s_base_settings_interface.get());
 	if (!settings_exists || !s_base_settings_interface->Load() || !VMManager::Internal::CheckSettingsVersion())
 	{
+		if (s_headless_mode)
+		{
+			std::fprintf(stderr, "Headless: configuration missing, invalid, or incompatible: %s\n", path.c_str());
+			return false;
+		}
 		if (!s_agent_console_directory.isEmpty())
 		{
 			std::fprintf(stderr, "Agent console: explicit configuration missing, invalid, or incompatible: %s\n", path.c_str());
@@ -1422,8 +1447,7 @@ bool QtHost::InitializeConfig()
 		// Make sure we can actually save the config, and the user doesn't have some permission issue.
 		if (!s_base_settings_interface->Save(&error))
 		{
-			QMessageBox::critical(
-				nullptr, QStringLiteral("PCSX2 Basement"),
+			ReportStartupError(QStringLiteral("PCSX2 Basement"),
 				QStringLiteral(
 					"Failed to save configuration to\n\n%1\n\nThe error was: %2\n\nPlease ensure this directory is writable. You "
 					"can also try portable mode by creating portable.txt in the same directory you installed PCSX2 into.")
@@ -1448,8 +1472,7 @@ bool QtHost::InitializeConfig()
 	{
 		if (!s_base_settings_interface->Save(&error))
 		{
-			QMessageBox::critical(
-				nullptr, QStringLiteral("PCSX2 Basement"),
+			ReportStartupError(QStringLiteral("PCSX2 Basement"),
 				QStringLiteral(
 					"Failed to save secrets to\n\n%1\n\nThe error was: %2\n\nPlease ensure this directory is writable. You "
 					"can also try portable mode by creating portable.txt in the same directory you installed PCSX2 into.")
@@ -1462,6 +1485,11 @@ bool QtHost::InitializeConfig()
 	// Setup wizard was incomplete last time?
 	s_run_setup_wizard =
 		s_run_setup_wizard || s_base_settings_interface->GetBoolValue("UI", "SetupWizardIncomplete", false);
+	if (s_run_setup_wizard && s_headless_mode)
+	{
+		std::fprintf(stderr, "Headless: configuration requires setup; complete it before starting without a window.\n");
+		return false;
+	}
 	if (s_run_setup_wizard && !s_agent_console_directory.isEmpty())
 	{
 		std::fprintf(stderr, "Agent console: configuration requires setup; complete it before starting an agent session.\n");
@@ -1549,6 +1577,11 @@ bool Host::InBatchMode()
 bool Host::InNoGUIMode()
 {
 	return s_nogui_mode;
+}
+
+bool QtHost::InHeadlessMode()
+{
+	return s_headless_mode;
 }
 
 bool QtHost::IsOnUIThread()
@@ -1735,6 +1768,9 @@ void Host::ReportInfoAsync(const std::string_view title, const std::string_view 
 	else if (!message.empty())
 		INFO_LOG("ReportInfoAsync: {}", message);
 
+	if (s_headless_mode)
+		return;
+
 	QMetaObject::invokeMethod(g_main_window, "reportInfo", Qt::QueuedConnection,
 		Q_ARG(const QString&, title.empty() ? QString() : QString::fromUtf8(title.data(), title.size())),
 		Q_ARG(const QString&, message.empty() ? QString() : QString::fromUtf8(message.data(), message.size())));
@@ -1751,6 +1787,12 @@ void Host::ReportErrorAsync(const std::string_view title, const std::string_view
 		ERROR_LOG("ReportErrorAsync: {}: {}", title, message);
 	else if (!message.empty())
 		ERROR_LOG("ReportErrorAsync: {}", message);
+
+	if (s_headless_mode)
+	{
+		fmt::print(stderr, "{}: {}\n", title, message);
+		return;
+	}
 
 	QMetaObject::invokeMethod(g_main_window, "reportError", Qt::QueuedConnection,
 		Q_ARG(const QString&, title.empty() ? QString() : QString::fromUtf8(title.data(), title.size())),
@@ -2190,6 +2232,7 @@ void QtHost::PrintCommandLineHelp(const std::string_view progname)
 	std::fprintf(stderr, "  -agent-console <directory>: Enables the RAW console API in a fresh run directory (implies -nogui).\n");
 	std::fprintf(stderr, "  -agent-deterministic: Paused, isolated ELF profile; control execution with the agent API.\n");
 	std::fprintf(stderr, "  -nogui: Hides main window while running (implies batch mode).\n");
+	std::fprintf(stderr, "  -headless: Runs without any window, and prints errors instead of showing dialogs (implies -nogui).\n");
 	std::fprintf(stderr, "  -portable: Force enable portable mode to store data in local PCSX2 path instead of the default configuration path. Overrides '-datapath'.\n");
 	std::fprintf(stderr, "  -datapath <path>: Specify the directory to be used for all application data.\n");
 	std::fprintf(stderr, "  -elf <file>: Overrides the boot ELF with the specified filename.\n");
@@ -2232,6 +2275,7 @@ bool QtHost::ParseCommandLineOptions(const QStringList& args, std::shared_ptr<VM
 {
 	bool no_more_args = false;
 	const bool agent_mode_requested = args.contains(QStringLiteral("-agent-console"));
+	s_headless_mode = args.contains(QStringLiteral("-headless")); // errors in earlier arguments must not open a dialog either
 
 	if (args.empty())
 	{
@@ -2277,6 +2321,13 @@ bool QtHost::ParseCommandLineOptions(const QStringList& args, std::shared_ptr<VM
 			{
 				s_batch_mode = true;
 				s_nogui_mode = true;
+				continue;
+			}
+			else if (CHECK_ARG(QStringLiteral("-headless")))
+			{
+				s_batch_mode = true;
+				s_nogui_mode = true;
+				s_headless_mode = true;
 				continue;
 			}
 			else if (CHECK_ARG(QStringLiteral("-portable")))
@@ -2411,7 +2462,7 @@ bool QtHost::ParseCommandLineOptions(const QStringList& args, std::shared_ptr<VM
 					std::fprintf(stderr, "Agent console: unknown or incomplete parameter: %s\n", it->toUtf8().constData());
 					return false;
 				}
-				QMessageBox::critical(nullptr, QStringLiteral("Error"), QStringLiteral("Unknown parameter: '%1'").arg(*it));
+				ReportStartupError(QStringLiteral("Error"), QStringLiteral("Unknown parameter: '%1'").arg(*it));
 				return false;
 			}
 
@@ -2448,7 +2499,7 @@ bool QtHost::ParseCommandLineOptions(const QStringList& args, std::shared_ptr<VM
 			std::fprintf(stderr, "Agent console: explicit boot parameters are required.\n");
 			return false;
 		}
-		QMessageBox::critical(nullptr, QStringLiteral("Error"),
+		ReportStartupError(QStringLiteral("Error"),
 			s_nogui_mode ? QStringLiteral("Cannot use no-gui mode, because no boot filename was specified.") :
 						   QStringLiteral("Cannot use batch mode, because no boot filename was specified."));
 		return false;
@@ -2473,7 +2524,7 @@ static bool PerformEarlyHardwareChecks()
 	if (VMManager::PerformEarlyHardwareChecks(&error))
 		return true;
 
-	QMessageBox::critical(nullptr, QStringLiteral("Hardware Check Failed"), QString::fromUtf8(error));
+	ReportStartupError(QStringLiteral("Hardware Check Failed"), QString::fromUtf8(error));
 	return false;
 }
 
@@ -2641,7 +2692,7 @@ int main(int argc, char* argv[])
 	if (s_start_big_picture_mode || Host::GetBaseBoolSettingValue("UI", "StartBigPictureMode", false))
 		g_emu_thread->startFullscreenUI(s_start_fullscreen || Host::GetBaseBoolSettingValue("UI", "StartFullscreen", false));
 
-	if (s_boot_and_debug || DebuggerWindow::shouldShowOnStartup())
+	if (s_boot_and_debug || (DebuggerWindow::shouldShowOnStartup() && !s_headless_mode))
 	{
 		DebugInterface::setPauseOnEntry(s_boot_and_debug);
 		g_main_window->openDebugger();
@@ -2659,6 +2710,8 @@ int main(int argc, char* argv[])
 shutdown_and_exit:
 	// Shutting down.
 	EmuThread::stop();
+	if (s_headless_startup_failed)
+		result = EXIT_FAILURE; // the main window quits by itself as well, without an error
 	AgentConsoleServer::Stop();
 	if (g_main_window)
 	{

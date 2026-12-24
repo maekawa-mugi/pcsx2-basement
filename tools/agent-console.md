@@ -43,6 +43,11 @@ python tools/pcsx2ctl.py --run build/linux-run read --from 0
 python tools/pcsx2ctl.py --run build/linux-run send --text "uname -a" --newline lf --request-id uname-1
 ```
 
+`start --headless` (before the `--`) runs without any window, for repeated tests
+on a desktop which is in use. It passes `-headless` to PCSX2, which can also be
+used on its own with a disc image, and prints errors to stderr instead of
+opening a dialog. Older builds do not know the option.
+
 `send` reports the `output_offset` at which the CPU accepted the input. Use
 that offset for a subsequent wait so that boot messages cannot satisfy it:
 
@@ -130,8 +135,9 @@ The opt-in profile `isolated-elf-v1-same-build` fixes:
 
 Use the CLI launcher for this isolation; the lower-level emulator flag alone
 does not stage or fingerprint boot files. A black rendering window named `guest`
-is expected with Null GS and the staged `guest.elf`; use the RAW console to
-observe progress. A paused VM needs `run-events` to produce a command response.
+is expected with Null GS and the staged `guest.elf`, unless `start --headless`
+is used; use the RAW console to observe progress. A paused VM needs `run-events`
+to produce a command response.
 
 Replay cold-boots again, checks the build/input fingerprints, injects the
 recorded RAW inputs at the same event boundaries, and compares every recorded
